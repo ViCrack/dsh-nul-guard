@@ -43,7 +43,7 @@ This directory has its own collection pipeline. Its topic discovery and issue te
 ## 本项目已备齐 / Included material
 
 - npm 包名 `dsh-nul-guard`，仓库映射、主页、Issues、MIT 许可证、匿名贡献者署名、检索关键词和官方 registry 发布设置。
-- 中英文 README：Windows-only、支持的 shell 工具、Node/DSH 前提、正确 profile 的安装命令、配置与卸载/禁用边界，以及永久删除和竞态限制。
+- 中英文首页介绍功能与安装；[中文使用说明](usage.md)和 [English guide](usage.en.md)提供 Node/DSH 前提、配置、权限与清理细节。
 - 无运行时依赖、无需安装期构建、无需 API Key；插件本身不发网络请求、不上传文件或命令。
 - 方形 PNG 图标、实机截图和根目录截图清单；没有未取得的市场收录徽章。
 

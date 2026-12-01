@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.3
+
+- 精简中英文首页，集中说明 Windows `nul` 难删除的问题、错误命令拦截、空闲清理和安装方式。
+- 将配置、运行机制和开发说明移至独立中英文文档，并随 npm 包提供。插件行为不变。
+
+### English
+
+- Shorten both READMEs to focus on stubborn Windows `nul` files, command checks, idle cleanup and installation.
+- Move configuration, runtime details and development notes into separate bilingual guides, included in the npm package. Plugin behavior is unchanged.
+
 ## 0.3.2
 
 - 准备首个 npm 公开发行包：补齐匿名贡献者、官方 registry 和公开发布设置，保留准确的仓库、Issues、许可证与检索关键词。

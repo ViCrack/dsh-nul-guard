@@ -24,7 +24,7 @@ const enter = async () => ({ kind: 'enter', messages: [] })
 
 it('exports plugin identity, mounts Windows cleanup, and supports disabling each half', () => {
   assert.equal(name, 'dsh-nul-guard')
-  assert.equal(version, '0.3.2')
+  assert.equal(version, '0.3.3')
   const ctx = createCtx()
   apply(ctx, {}, { platform: 'win32' })
   for (const key of ['tools/pre-execute', 'tools/post-execute', 'agent/pre-step']) assert.equal(typeof ctx.handlers.get(key), 'function')
