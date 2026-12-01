@@ -1,0 +1,70 @@
+{
+  "name": "dsh-nul-guard",
+  "version": "0.1.0",
+  "description": "Windows device-name guard for DeepSeek Harness: intercepts the shell spellings that create an undeletable nul/con/aux file, and sweeps those entries out of the workspace automatically.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./rules": "./src/rules.js",
+    "./sanitize": "./src/sanitize.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src",
+    "cordis.patch.yml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "package.json"
+  ],
+  "scripts": {
+    "check": "node --check index.js && node --check src/rules.js && node --check src/sanitize.js && node --check src/config.js",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.1.0-rc.5"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": ">=4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "id": "dsh-nul-guard",
+    "name": "DSH Command Guard",
+    "version": "0.1.0",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "cordis",
+    "nul",
+    "nul-file",
+    "device-name",
+    "reserved-name",
+    "windows",
+    "windows-guard",
+    "dev-null",
+    "guard",
+    "security"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ViCrack/dsh-nul-guard.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ViCrack/dsh-nul-guard/issues"
+  },
+  "homepage": "https://github.com/ViCrack/dsh-nul-guard#readme"
+}

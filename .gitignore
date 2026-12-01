@@ -1,0 +1,9 @@
+node_modules/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
+
+# Windows 保留设备名：本插件清理的对象，永远不要入库
+nul

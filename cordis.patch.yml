@@ -1,0 +1,14 @@
+# Register the guard in a DSH profile.
+#
+# `dsh plugin add dsh-nul-guard` writes the entry below for you; this file
+# is what the package's `dsh.bundle.patch` points at, so installing the package
+# is enough.
+- insert:
+    - id: dsh-nul-guard
+      name: dsh-nul-guard
+      # config:
+      #   disabledRules: ['raw-device-overwrite']
+      #   shellToolPattern: '^(?:bash|ops_bash|pwsh|ops_pwsh|execute_command)$'
+      #   sanitize:
+      #     depth: 4
+      #     log: true
