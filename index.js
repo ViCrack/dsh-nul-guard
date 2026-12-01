@@ -4,7 +4,7 @@ import { resolveConfig } from './src/config.js'
 import { mountCleanup } from './src/integration.js'
 
 export const name = 'dsh-nul-guard'
-export const version = '0.3.3'
+export const version = '0.3.4'
 
 function pickLogger(ctx) {
   try {

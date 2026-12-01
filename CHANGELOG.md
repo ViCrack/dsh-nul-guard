@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.4
+
+- 补齐中英文首页的命令示例、平台与工具范围、工作目录选择、清理时机和常用配置，让用户和 AI 只读 README 也能正确使用。
+- 修正 Git 提交身份，统一关联仓库维护者；保留原有代码、提交说明和提交时间。插件运行行为不变。
+
+### English
+
+- Make both READMEs self-contained for users and AI agents, with command examples, platform and tool coverage, directory selection, cleanup timing and common settings.
+- Correct Git authorship and committer identity to the repository maintainer, preserving existing code, commit messages and dates. Plugin runtime behavior is unchanged.
+
 ## 0.3.3
 
 - 精简中英文首页，集中说明 Windows `nul` 难删除的问题、错误命令拦截、空闲清理和安装方式。
