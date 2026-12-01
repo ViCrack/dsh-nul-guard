@@ -1,195 +1,324 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
-import { describe, it } from 'node:test'
-
-import { apply, commandOf, name, version } from '../index.js'
+import { it } from 'node:test'
+import { apply as install, commandOf, name, version } from '../index.js'
+const apply = (ctx, config, dependencies = {}) => install(ctx, config, { platform: 'win32', ...dependencies })
 import { resolveConfig } from '../src/config.js'
+import { createCleanupScheduler } from '../src/scheduler.js'
 
-/** Minimal cordis stand-in: records handlers and lets a test fire them. */
 function createCtx(extra = {}) {
   const handlers = new Map()
   const logs = []
-  const ctx = {
-    handlers,
-    logs,
-    on(event, handler) {
-      handlers.set(event, handler)
-      return () => handlers.delete(event)
-    },
-    logger: {
-      info: (message) => logs.push(['info', message]),
-      warn: (message) => logs.push(['warn', message])
-    },
+  const disposers = []
+  return {
+    handlers, logs, disposers,
+    on(event, handler) { handlers.set(event, handler); return () => handlers.delete(event) },
+    effect(setup) { disposers.push(setup()) },
+    logger: { info: (message) => logs.push(['info', message]), warn: (message) => logs.push(['warn', message]) },
     ...extra
   }
-  return ctx
+}
+const allow = async () => ({ kind: 'allow' })
+const accept = async () => ({ kind: 'accept' })
+const enter = async () => ({ kind: 'enter', messages: [] })
+
+it('exports plugin identity, mounts Windows cleanup, and supports disabling each half', () => {
+  assert.equal(name, 'dsh-nul-guard')
+  assert.equal(version, '0.2.0')
+  const ctx = createCtx()
+  apply(ctx, {}, { platform: 'win32' })
+  for (const key of ['tools/pre-execute', 'tools/post-execute', 'agent/pre-step']) assert.equal(typeof ctx.handlers.get(key), 'function')
+  for (const dispose of ctx.disposers) dispose()
+  const off = createCtx()
+  apply(off, { enabled: false })
+  assert.equal(off.handlers.size, 0)
+  const rulesOnly = createCtx()
+  apply(rulesOnly, { sanitize: { enabled: false } })
+  assert.deepEqual([...rulesOnly.handlers.keys()], ['tools/pre-execute'])
+})
+
+it('denies destructive commands with an actionable reason and never calls downstream', async () => {
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false } })
+  const decision = await ctx.handlers.get('tools/pre-execute')({ name: 'ops_bash', arguments: { command: 'rm -rf /' } }, () => assert.fail('dispatched'))
+  assert.equal(decision.kind, 'deny')
+  assert.match(decision.reason, /规则：rm-recursive-root/)
+  assert.match(decision.reason, /建议：/)
+})
+
+it('does nothing on non-Windows, including custom/destructive rules and filesystem services', () => {
+  for (const platform of ['linux', 'darwin', 'freebsd']) {
+    const ctx = createCtx({ get() { assert.fail('non-Windows must not resolve host services') } })
+    apply(ctx, { customRules: [{ id: 'invalid' }] }, { platform, schedulerFactory() { assert.fail('created scheduler') } })
+    assert.equal(ctx.handlers.size, 0)
+    assert.equal(ctx.disposers.length, 0)
+    assert.equal(ctx.logs.length, 0)
+  }
+})
+
+it('denies Windows NUL output without mutating recorded arguments', async () => {
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false } })
+  const exec = Object.freeze({ name: 'ops_bash', arguments: Object.freeze({ command: 'curl -s -o /dev/null https://example.com' }) })
+  assert.equal((await ctx.handlers.get('tools/pre-execute')(exec, allow)).kind, 'deny')
+  assert.equal(exec.arguments.command, 'curl -s -o /dev/null https://example.com')
+})
+
+it('ignores non-shell tools and allows safe shell commands', async () => {
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false } })
+  const pre = ctx.handlers.get('tools/pre-execute')
+  assert.equal((await pre({ name: 'read', arguments: { command: 'rm -rf /' } }, allow)).kind, 'allow')
+  assert.equal((await pre({ name: 'ops-bash', arguments: { command: 'git status' } }, allow)).kind, 'allow')
+})
+
+it('honors disabled and custom rules, including explicitly configured remote tools', async () => {
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false }, disabledRules: ['rm-recursive-root'], customRules: [{ id: 'no-drop', pattern: 'drop\\s+database', title: '禁止删库' }] })
+  const pre = ctx.handlers.get('tools/pre-execute')
+  assert.equal((await pre({ name: 'bash', arguments: { command: 'rm -rf /' } }, allow)).kind, 'allow')
+  assert.match((await pre({ name: 'bash', arguments: { command: 'psql -c "drop database prod"' } }, allow)).reason, /no-drop/)
+  const remote = createCtx()
+  apply(remote, { sanitize: { enabled: false }, shellToolPattern: 'execute_command$' })
+  assert.equal((await remote.handlers.get('tools/pre-execute')({ name: 'mcp__jumpserver__execute_command', arguments: { command: 'mkfs.ext4 /dev/sdb' } }, allow)).kind, 'deny')
+})
+
+it('reports config errors and extracts only nonempty command fields', () => {
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false }, disabledRules: ['nope'], customRules: [{ id: 'broken' }] })
+  assert.ok(ctx.logs.some(([, message]) => message.includes('nope')))
+  assert.ok(ctx.logs.some(([, message]) => message.includes('自定义规则被忽略')))
+  const cfg = resolveConfig()
+  assert.equal(commandOf({ name: 'pwsh', arguments: { script: 'Get-ChildItem' } }, cfg), 'Get-ChildItem')
+  for (const exec of [undefined, { name: 'bash', arguments: null }, { name: 'bash', arguments: { command: ' ' } }, { name: 'read', arguments: { command: 'ls' } }]) assert.equal(commandOf(exec, cfg), undefined)
+})
+
+function cleanupFixture() {
+  let mode = 'workspace-write'
+  let cwd = 'E:\\repo'
+  const scheduled = [], held = [], released = []
+  const agent = { id: 'a', session: {} }
+  let jobListener
+  let jobStatus = 'running'
+  let unsubscribed = 0
+  const ctx = createCtx({
+    workingDirectory: { ensure: async (owner) => { assert.equal(owner, agent); return cwd } },
+    sandboxPolicy: { resolve: ({ session }) => { assert.equal(session, agent.session); return { mode } } },
+    jobs: {
+      get(id, owner) { assert.match(id, /^bash-/); assert.equal(owner, agent.id); return { status: jobStatus } },
+      events: { subscribe(filter, callback) { assert.deepEqual(filter, { owners: 'scope' }); jobListener = callback; return () => { unsubscribed++ } } }
+    }
+  })
+  let disposed = false
+  apply(ctx, {}, { platform: 'win32', schedulerFactory: () => ({
+    schedule(dir, opts) { scheduled.push({ dir, opts }) },
+    hold(dir) { held.push(dir); return () => released.push(dir) },
+    dispose() { disposed = true }
+  }) })
+  return { ctx, agent, scheduled, held, released,
+    set mode(value) { mode = value }, set cwd(value) { cwd = value }, set jobStatus(value) { jobStatus = value },
+    get disposed() { return disposed }, get unsubscribed() { return unsubscribed },
+    emit(event) { jobListener(event) },
+    exec(callId, args = {}, name = 'ops_bash') { return { callId, name, agent, arguments: { command: 'git status', ...args } } },
+    pre: ctx.handlers.get('tools/pre-execute'), post: ctx.handlers.get('tools/post-execute'), step: ctx.handlers.get('agent/pre-step')
+  }
 }
 
-const allow = async () => ({ kind: 'allow' })
-
-const tick = () => new Promise((resolve) => setTimeout(resolve, 30))
-
-describe('module shape', () => {
-  it('exports the plugin identity DSH expects', () => {
-    assert.equal(name, 'dsh-nul-guard')
-    assert.equal(typeof version, 'string')
-    assert.equal(typeof apply, 'function')
-  })
+it('schedules initial directory once, then the explicit execution cwd after completion', async () => {
+  const f = cleanupFixture()
+  await f.step({ agent: f.agent }, enter)
+  await f.step({ agent: f.agent }, enter)
+  assert.equal(f.scheduled.length, 1)
+  const exec = f.exec('c1', { workdir: 'sub' })
+  await f.pre(exec, allow)
+  assert.equal(f.held[0], 'E:\\repo\\sub')
+  assert.equal(f.scheduled.length, 1)
+  await f.post(exec, { value: { kind: 'foreground', exitCode: 0 } }, accept)
+  assert.equal(f.released[0], 'E:\\repo\\sub')
+  assert.equal(f.scheduled[1].dir, 'E:\\repo\\sub')
+  f.mode = 'read-only'
+  assert.equal(f.scheduled[1].opts.allowed(), false)
 })
 
-describe('apply', () => {
-  it('mounts interception and, on Windows, the sweep', () => {
-    const ctx = createCtx()
-    apply(ctx, {})
-    assert.equal(typeof ctx.handlers.get('tools/pre-execute'), 'function')
-    if (process.platform === 'win32') {
-      assert.equal(typeof ctx.handlers.get('agent/pre-step'), 'function')
-      assert.equal(typeof ctx.handlers.get('tools/post-execute'), 'function')
+it('uses explicit cwd outside the project only under an existing host grant', async () => {
+  const f = cleanupFixture()
+  const outside = f.exec('outside', { cwd: 'D:/build output', sandbox_permissions: 'danger-full-access' })
+  await f.pre(outside, allow)
+  await f.post(outside, { value: { kind: 'foreground' } }, accept)
+  assert.equal(f.scheduled[0].dir, 'D:\\build output')
+  assert.equal(f.scheduled[0].opts.allowed(), false)
+  f.mode = 'danger-full-access'
+  assert.equal(f.scheduled[0].opts.allowed(), true)
+  const relative = f.exec('relative', { cwd: 'child' }, 'pwsh')
+  await f.pre(relative, allow)
+  f.cwd = 'C:/later-session'
+  await f.post(relative, { value: { kind: 'foreground' } }, accept)
+  assert.equal(f.scheduled[1].dir, 'E:\\repo\\child')
+})
+
+it('does not schedule rejected steps, then follows the session cwd when it changes', async () => {
+  const f = cleanupFixture()
+  const reject = { kind: 'reject' }
+  assert.equal(await f.step({ agent: f.agent }, async () => reject), reject)
+  assert.equal(f.scheduled.length, 0)
+  await f.step({ agent: f.agent }, enter)
+  f.cwd = 'E:/repo/another'
+  await f.step({ agent: f.agent }, enter)
+  assert.deepEqual(f.scheduled.map((item) => item.dir), ['E:\\repo', 'E:\\repo\\another'])
+})
+
+it('uses script_path cwd without reading scripts and never cleans a remote tool cwd', async () => {
+  const f = cleanupFixture()
+  const exec = f.exec('script', { command: undefined, script_path: 'scripts/build.sh', workdir: 'out' })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'foreground' } }, accept)
+  assert.equal(f.scheduled[0].dir, 'E:\\repo\\out')
+  const remote = f.exec('remote', { workdir: 'out' }, 'mcp__jumpserver__execute_command')
+  await f.pre(remote, allow)
+  await f.post(remote, { value: { kind: 'foreground' } }, accept)
+  assert.equal(f.scheduled.length, 1)
+})
+
+it('reconciles the host-reported session basis with explicit relative workdir', async () => {
+  const f = cleanupFixture()
+  f.mode = 'danger-full-access'
+  const exec = f.exec('changed', { workdir: 'sub' })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'foreground', resolvedFrom: 'D:/actual' } }, accept)
+  assert.equal(f.scheduled[0].dir, 'D:\\actual\\sub')
+})
+
+it('updates the permission basis even when an absolute workdir is unchanged', async () => {
+  const f = cleanupFixture()
+  const exec = f.exec('absolute', { workdir: 'E:/repo/sub' })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'foreground', resolvedFrom: 'D:/actual' } }, accept)
+  assert.equal(f.scheduled[0].dir, 'E:\\repo\\sub')
+  assert.equal(f.scheduled[0].opts.allowed(), false)
+})
+
+it('waits for job settlement and covers a job that finished before post-execute', async () => {
+  const f = cleanupFixture()
+  const exec = f.exec('background', { run_in_background: true })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'background', jobId: 'bash-1' } }, accept)
+  assert.equal(f.scheduled.length, 0)
+  assert.equal(f.released.length, 0)
+  f.emit({ type: 'progress', job: { id: 'bash-1', status: 'running' } })
+  assert.equal(f.scheduled.length, 0)
+  f.emit({ type: 'settled', job: { id: 'bash-1', status: 'completed' } })
+  assert.equal(f.scheduled.length, 1)
+  f.jobStatus = 'completed'
+  const fast = f.exec('fast')
+  await f.pre(fast, allow)
+  await f.post(fast, { value: { kind: 'promoted', jobId: 'bash-2' } }, accept)
+  assert.equal(f.scheduled.length, 2)
+})
+
+it('keeps a hold when the first job snapshot is failed rather than proven stopped', async () => {
+  const f = cleanupFixture()
+  f.jobStatus = 'failed'
+  const exec = f.exec('fast-failure', { run_in_background: true })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'background', jobId: 'bash-failed' } }, accept)
+  assert.equal(f.released.length, 0)
+  assert.equal(f.scheduled.length, 0)
+  for (const cause of ['producer', 'teardown']) {
+    f.emit({ type: 'settled', cause, job: { id: 'bash-failed', status: 'failed' } })
+    assert.equal(f.released.length, 0)
+    assert.equal(f.scheduled.length, 0)
+  }
+  for (const dispose of f.ctx.disposers) dispose()
+})
+
+it('does not unlock another agent pending cleanup when teardown only fails a job record', async () => {
+  const first = { id: 'first', session: {} }
+  const second = { id: 'second', session: {} }
+  let jobListener
+  let scheduler
+  let now = 0
+  let sequence = 0
+  const timers = new Map()
+  const swept = []
+  const ctx = createCtx({
+    workingDirectory: { ensure: async () => 'E:/shared' },
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    jobs: {
+      get: () => ({ status: 'running' }),
+      events: { subscribe(_filter, callback) { jobListener = callback; return () => {} } }
     }
   })
-
-  it('does nothing when disabled', () => {
-    const ctx = createCtx()
-    apply(ctx, { enabled: false })
-    assert.equal(ctx.handlers.size, 0)
-  })
-
-  it('can run without the sweep', () => {
-    const ctx = createCtx()
-    apply(ctx, { sanitize: { enabled: false } })
-    assert.deepEqual([...ctx.handlers.keys()], ['tools/pre-execute'])
-  })
-
-  it('reports config warnings through the logger', () => {
-    const ctx = createCtx()
-    apply(ctx, { disabledRules: ['nope'], customRules: [{ id: 'broken' }] })
-    const warnings = ctx.logs.filter(([level]) => level === 'warn').map(([, message]) => message)
-    assert.ok(warnings.some((message) => message.includes('nope')))
-    assert.ok(warnings.some((message) => message.includes('自定义规则被忽略')))
-  })
+  apply(ctx, {}, { schedulerFactory: (options, dependencies) => {
+    scheduler = createCleanupScheduler(options, {
+      ...dependencies,
+      now: () => now,
+      setTimer(fn, delay) { const id = ++sequence; timers.set(id, { fn, at: now + delay }); return id },
+      clearTimer(id) { timers.delete(id) },
+      sweep: async (dir) => { swept.push(dir); return {} }
+    })
+    return scheduler
+  } })
+  try {
+    const exec = { callId: 'shared-run', name: 'ops_bash', agent: first, arguments: { command: 'build', run_in_background: true } }
+    await ctx.handlers.get('tools/pre-execute')(exec, allow)
+    await ctx.handlers.get('tools/post-execute')(exec, { value: { kind: 'background', jobId: 'bash-shared' } }, accept)
+    await ctx.handlers.get('agent/pre-step')({ agent: second }, enter)
+    assert.equal(scheduler.stats().pending, 1)
+    ctx.handlers.get('agent/disposed')({ agent: first })
+    jobListener({ type: 'settled', cause: 'teardown', job: { id: 'bash-shared', status: 'failed' } })
+    now += 60000
+    for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.fn() }
+    for (let n = 0; n < 16; n++) await Promise.resolve()
+    assert.equal(scheduler.stats().held, 1)
+    assert.equal(scheduler.stats().pending, 1)
+    assert.deepEqual(swept, [])
+    assert.equal(timers.size, 0)
+  } finally {
+    for (const dispose of ctx.disposers) dispose()
+  }
 })
 
-describe('tools/pre-execute', () => {
-  it('denies a destructive command with an actionable reason', async () => {
-    const ctx = createCtx()
-    apply(ctx, {})
-    const handler = ctx.handlers.get('tools/pre-execute')
-    const decision = await handler({ name: 'ops_bash', arguments: { command: 'rm -rf /' } }, allow)
-    assert.equal(decision.kind, 'deny')
-    assert.match(decision.reason, /规则：rm-recursive-root/)
-    assert.match(decision.reason, /建议：/)
-  })
-
-  it('denies the nul trap on Windows', async () => {
-    const ctx = createCtx()
-    apply(ctx, {})
-    const handler = ctx.handlers.get('tools/pre-execute')
-    const decision = await handler(
-      { name: 'pwsh', arguments: { command: 'curl -s -o /dev/null https://example.com' } },
-      allow
-    )
-    if (process.platform === 'win32') {
-      assert.equal(decision.kind, 'deny')
-      assert.match(decision.reason, /nul-output/)
-    } else {
-      assert.equal(decision.kind, 'allow')
-    }
-  })
-
-  it('passes safe shell calls straight through', async () => {
-    const ctx = createCtx()
-    apply(ctx, {})
-    const handler = ctx.handlers.get('tools/pre-execute')
-    const decision = await handler({ name: 'ops_bash', arguments: { command: 'git status' } }, allow)
-    assert.equal(decision.kind, 'allow')
-  })
-
-  it('ignores non-shell tools even when they carry a command field', async () => {
-    const ctx = createCtx()
-    apply(ctx, {})
-    const handler = ctx.handlers.get('tools/pre-execute')
-    const decision = await handler({ name: 'read', arguments: { command: 'rm -rf /' } }, allow)
-    assert.equal(decision.kind, 'allow')
-  })
-
-  it('honours disabledRules from config', async () => {
-    const ctx = createCtx()
-    apply(ctx, { disabledRules: ['rm-recursive-root'] })
-    const handler = ctx.handlers.get('tools/pre-execute')
-    const decision = await handler({ name: 'bash', arguments: { command: 'rm -rf /' } }, allow)
-    assert.equal(decision.kind, 'allow')
-  })
-
-  it('supports custom rules from config', async () => {
-    const ctx = createCtx()
-    apply(ctx, { customRules: [{ id: 'no-drop', pattern: 'drop\\s+database', title: '禁止删库' }] })
-    const handler = ctx.handlers.get('tools/pre-execute')
-    const decision = await handler({ name: 'bash', arguments: { command: 'psql -c "drop database prod"' } }, allow)
-    assert.equal(decision.kind, 'deny')
-    assert.match(decision.reason, /no-drop/)
-  })
-
-  it('can be widened to MCP shells through shellToolPattern', async () => {
-    const ctx = createCtx()
-    apply(ctx, { shellToolPattern: 'execute_command$' })
-    const handler = ctx.handlers.get('tools/pre-execute')
-    const decision = await handler(
-      { name: 'mcp__jumpserver__execute_command', arguments: { command: 'mkfs.ext4 /dev/sdb' } },
-      allow
-    )
-    assert.equal(decision.kind, 'deny')
-  })
+it('allows cleanup after a killed outcome confirms the producer stopped', async () => {
+  const f = cleanupFixture()
+  const exec = f.exec('cancelled', { run_in_background: true })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'background', jobId: 'bash-killed' } }, accept)
+  f.emit({ type: 'settled', job: { id: 'bash-killed', status: 'killed' } })
+  assert.equal(f.released.length, 1)
+  assert.equal(f.scheduled.length, 1)
+  for (const dispose of f.ctx.disposers) dispose()
 })
 
-describe('commandOf', () => {
-  const cfg = resolveConfig({})
-
-  it('reads the default command keys', () => {
-    assert.equal(commandOf({ name: 'bash', arguments: { command: 'ls' } }, cfg), 'ls')
-    assert.equal(commandOf({ name: 'pwsh', arguments: { script: 'Get-ChildItem' } }, cfg), 'Get-ChildItem')
-  })
-
-  it('ignores empty or missing values', () => {
-    assert.equal(commandOf({ name: 'bash', arguments: { command: '   ' } }, cfg), undefined)
-    assert.equal(commandOf({ name: 'bash', arguments: {} }, cfg), undefined)
-    assert.equal(commandOf({ name: 'bash', arguments: null }, cfg), undefined)
-    assert.equal(commandOf(undefined, cfg), undefined)
-  })
-
-  it('rejects tools outside the shell pattern', () => {
-    assert.equal(commandOf({ name: 'ops_read_files', arguments: { command: 'ls' } }, cfg), undefined)
-  })
+it('preserves holds for opaque background results and skips unauthorized scopes', async () => {
+  const f = cleanupFixture()
+  const exec = f.exec('opaque', { run_in_background: true })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'background' } }, accept)
+  assert.equal(f.released.length, 0)
+  f.mode = 'read-only'
+  await f.step({ agent: f.agent }, enter)
+  await f.pre(f.exec('read-only', { sandbox_permissions: 'danger-full-access' }), allow)
+  assert.equal(f.held.length, 2) // A read-only invocation still pauses overlapping cleanup.
+  assert.equal(f.scheduled.length, 0)
 })
 
-describe('workspace sweep', () => {
-  it('sweeps the working directory without touching ordinary files', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-test-'))
-    fs.writeFileSync(path.join(dir, 'keep.txt'), 'x')
-    try {
-      const ctx = createCtx({
-        workingDirectory: { ensure: async () => dir }
-      })
-      apply(ctx, {})
-      const handler = ctx.handlers.get('agent/pre-step')
-      if (handler === undefined) return // non-Windows checkout
-      await handler({ agent: {}, step: 1, signal: undefined }, allow)
-      await tick()
-      assert.ok(fs.existsSync(path.join(dir, 'keep.txt')))
-      assert.equal(ctx.logs.filter(([, message]) => message.includes('清理')).length, 0)
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
-  })
+it('disposes timers/subscriptions and cancels work owned by a closed agent', async () => {
+  const f = cleanupFixture()
+  await f.step({ agent: f.agent }, enter)
+  await f.pre(f.exec('c1'), allow)
+  f.ctx.handlers.get('agent/disposed')({ agent: f.agent })
+  assert.equal(f.scheduled[0].opts.allowed(), false)
+  for (const dispose of f.ctx.disposers) dispose()
+  assert.equal(f.disposed, true)
+  assert.equal(f.unsubscribed, 1)
+})
 
-  it('survives a missing workingDirectory service', async () => {
-    const ctx = createCtx()
-    apply(ctx, {})
-    const handler = ctx.handlers.get('agent/pre-step')
-    if (handler === undefined) return
-    await handler({ agent: {}, step: 1 }, allow)
-    await tick()
-    assert.ok(true)
-  })
+it('releases a hold on pre-execute denial and skips scanning without directory service', async () => {
+  const f = cleanupFixture()
+  await f.pre(f.exec('denied'), async () => ({ kind: 'deny', reason: 'test' }))
+  assert.equal(f.released.length, 1)
+  assert.equal(f.scheduled.length, 0)
+  const ctx = createCtx()
+  apply(ctx, {}, { platform: 'win32' })
+  await ctx.handlers.get('agent/pre-step')({ agent: {} }, enter)
+  for (const dispose of ctx.disposers) dispose()
 })

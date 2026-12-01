@@ -1,198 +1,133 @@
-# dsh-nul-guard
+# DSH NUL Guard
+
+[English](README.en.md) · 简体中文
 
 [![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> 专治 Windows 上那个**删不掉的 `nul`**：在 DSH 里拦住会生成它的写法，一旦落盘再自动清掉。
+**让 Windows 项目少一个删不掉的 `nul` 文件。**
 
-`nul` 只是代表。`con`、`aux`、`prn`、`com1..com9`、`lpt1..lpt9`（含 `nul.txt` 这种带扩展名的形式）是同一类东西：Win32 的保留设备名。本插件对它们一视同仁。
+DSH NUL Guard 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 拦截容易生成真实 NUL 文件的命令，并在命令结束后延迟清理遗留文件。只直接查询执行目录里的 `nul`，不遍历项目文件。
 
-适用场景：DeepSeek Harness + MSYS bash（Windows）。在其他平台加载不会报错，只是不启用这两件事。
+*Prevent accidental Windows NUL files and clean up leftovers in the command's working directory, without directory enumeration.*
 
----
+- **执行前拦截，并给出改法。** 识别常见 curl/wget 输出参数、重定向和 PowerShell 写文件错误，返回原因与修正建议。
+- **跟着命令的目录走。** 既检查当前会话目录，也处理工具显式传入的 `workdir` / `cwd`。
+- **目录再大，候选查询次数也固定。** 最多探测 8 个 NUL 大小写路径，不枚举、不递归。
+- **后台延迟，删除前复核。** 合并重复请求、等待已跟踪任务结束，核对权限、路径和文件身份。
+- **仅 Windows 启用。** Linux、macOS 等平台不注册钩子、不拦截命令、不访问清理目录。
 
-## 问题长什么样
+支持 `bash`、`ops_bash` / `ops-bash`、`pwsh`、`ops_pwsh` / `ops-pwsh` 等本机 shell 工具。所有内置规则、自定义规则和自动清理都只在 Windows 生效。零运行时依赖，需要 Node.js 22.19.0+、DSH 0.1.0-rc.5+。
 
-三步连环坑，缺一步都不至于这么难缠：
+## 为什么会有真实的 nul 文件
 
-**1. 它真的会被创建出来。** MSYS bash 把 `/dev/null` 这个**参数**转成字符串 `nul`，再交给非 MSYS 程序。如果你的 `curl` 是 cygwin 构建，它不认 Windows 设备名，于是把 `nul` 当成普通文件名，在当前目录写下一个真文件：
-
-```console
-$ D:/App/cygwin64/bin/curl.exe -s -o /dev/null https://example.com
-$ ls -l
--rwxrwxrwx 1 user 577 Dec  1 10:59 nul     # ← 内容就是响应体
-```
-
-**2. 普通的文件工具看不见它。** 一旦落盘，Win32 路径解析层就把它当设备名处理：`ls` 列不出、`[ -e nul ]` 为假、资源管理器里也没有。
-
-**3. 常规删除手段基本失效。** 实测记录：
-
-| 手段 | 结果 |
-| --- | --- |
-| `rm -f nul` | 返回 0，**没删掉** |
-| `del "\\?\C:\...\nul"`（带引号） | `The specified path is invalid.` |
-| `File.Delete("\\?\...")` | 被规范化回 `\\.\nul` → `Access to the path '\\.\nul' is denied.` |
-| `Remove-Item -LiteralPath \\?\...` | `Cannot find drive. A drive with the name '\?\C' does not exist.` |
-| `os.remove(r"\\?\...")` | `PermissionError: [WinError 5]` |
-
-唯一可靠的做法是绕开路径规范化，把扩展长度路径原样交给 `DeleteFileW`；Node 的 `fs.unlinkSync` 正好原样传递字符串：
-
-```js
-fs.unlinkSync('\\\\?\\E:\\work\\nul')   // 实测可删，nul / con / com1 / nul.txt 同理
-```
-
-（手工救急可用 `cmd /c del \\?\C:\...\nul`，注意**不要加引号**。）
-
----
-
-## 拦截：把常见错误写法挡在执行前
-
-`tools/pre-execute` 在命令派发前检查一次，命中就 `deny`，并把「为什么错 + 该怎么写」回给模型。
-
-| 写法 | 实际结果 | 插件行为 |
-| --- | --- | --- |
-| `curl -s -o /dev/null URL` | 当前目录多出 `nul` | **拦截** |
-| `curl --output /dev/null URL` | 同上 | **拦截** |
-| `curl --output=/dev/null URL` | 同上 | **拦截** |
-| `curl -o nul URL` / `-o NUL` | 落盘 `nul` / `NUL` | **拦截** |
-| `curl -o/dev/null URL`（紧凑写法） | 落盘 `nul` | **拦截** |
-| `wget -O nul URL` | 落盘 `nul` | **拦截** |
-| `curl -s URL > /dev/null` | 安全，由 shell 处理重定向 | 放行 |
-| `curl -s -o page.html URL` | 安全，写普通文件 | 放行 |
-| `echo x > nul`（bash / PowerShell） | 安全，不会建文件 | 放行 |
-
-规则只在 Windows 上判定（Linux/macOS 上 `/dev/null` 本该这么用）。想确认某条命令会不会被拦：
+`NUL` 是 Win32 保留设备名，但跨运行时调用可能把它当作普通文件名。已在 **MSYS bash → Cygwin curl** 的组合中复现：MSYS 转换参数 `/dev/null`，Cygwin curl 收到 `nul` 后把响应正文写成工作目录里的真实文件。不同构建的 curl、MSYS 参数转换设置和 shell 会影响结果，不能把所有 Windows curl 视为相同。
 
 ```bash
-node -e "import('dsh-nul-guard/rules').then(m=>console.log(m.evaluateCommand('curl -o /dev/null x',{platform:'win32'})?.id))"
+# 容易出问题的跨运行时参数
+curl -s -o /dev/null https://example.com
+
+# Bash 由 shell 打开空设备，避免把该路径交给 curl 解析
+curl -s https://example.com > /dev/null
 ```
 
----
+PowerShell 可以使用 `curl.exe https://example.com | Out-Null`。如果需要 HTTP 状态码等 `--write-out` 输出，直接重定向 stdout 会连状态码一起丢弃；应把正文写入普通临时文件，或用能单独处理正文的 HTTP API。
 
-## 自动清理：已经落盘的也能收拾
+`NUL` 是保留名，Windows 还把 `NUL.txt` 等带扩展名形式视为同一设备。普通文件操作可能被解析到设备，导致真实文件无法正常查看或删除（常见现象是资源管理器提示“无效的文件名”或“找不到该项目”）。清理器直接检查 `\\?\<工作目录>\nul` 等固定大小写路径；不调用 `readdir` / `opendir`，不读取任何其他条目。
 
-Windows 上，会话第一步和每次 shell 调用之后，插件扫描当前工作目录（默认 3 层、最多 5000 个条目、跳过 `.git`/`node_modules`），把名字命中保留设备名的条目用扩展路径删掉：
+**自动删除范围仅为裸文件名 `nul` 的大小写变体。** `nul.txt`、`con`、`aux`、`prn`、`com1` 等均不自动删除；命令输出预防仍拦截指向 NUL 的扩展形式。
 
-```
-[dsh-nul-guard] 已清理 2 个非法设备名条目（E:\MyProject\demo）：nul, con
-```
+## 执行前拦截
 
-判定只看名字，不碰内容：`^(?:nul|con|aux|prn|com[1-9]|lpt[1-9])(?:\..*)?$`，所以 `console.log`、`nulls.txt`、`nullable.js` 不会被误删。同一目录 2 秒内不重复扫（节流），端口式清理不会拖慢会话。
+监听 `tools/pre-execute`，命中规则时返回 `deny`，说明原因与改法。不会修改已经记录的参数，也不会自动执行替代命令。
 
-手动跑一次同样的清理：
+NUL 规则覆盖下载工具的输出参数、常见写文件命令和重定向中的字面量 NUL 路径；包含空格/引号、短选项紧凑形式、长选项 `=`、相对路径、大小写和扩展名。例子：
 
 ```bash
-node -e "import('dsh-nul-guard/sanitize').then(m=>console.log(m.sweepDeviceNames(process.cwd(),{platform:'win32'})))"
+curl -o NUL URL
+curl -o/dev/null URL
+curl --output=./nul.txt URL
+wget -O nul URL
+wget --output-document=nul URL
 ```
 
----
+Bash `> /dev/null`、PowerShell `> $null` / `Out-Null` 和普通文件输出会放行。`/dev/nul` 拼写错误会提示纠正。NUL 拦截采取保守策略：即使某个原生程序当前可以正确处理 `NUL`，也建议使用明确适合当前 shell 的方式。
 
-## 顺带管一下破坏性命令
+另有破坏性命令规则：`rm-recursive-root`、`win-delete-drive-root`、`format-volume`、`disk-layout-tool`、`dd-raw-device`、`raw-device-overwrite`、`powershell-disk-write`、`powershell-root-delete`。它们用于提示常见错误，不是完整 shell 解释器或系统沙箱。可以按 id 停用，或追加自定义正则规则。
 
-同一张规则表里还有几条刹车，避免模型抄错一个路径就不可逆：
+## 按执行目录延迟清理
 
-`rm-recursive-root`（`rm -rf /`、`rm -rf /e/`）、`win-delete-drive-root`（`rd /s /q C:\`、`del /f /s /q C:\*`）、`format-volume`、`disk-layout-tool`（`diskpart`/`fdisk`/`parted`）、`dd-raw-device`、`raw-device-overwrite`（`> /dev/sda`）、`powershell-disk-write`（`Format-Volume`/`Clear-Disk`）、`powershell-root-delete`（`Remove-Item -Recurse -Force C:\`）。
+直接定位 `<工作目录>/nul`，不扫描一层文件列表，也没有递归深度选项。会话目录为 `E:/repo` 时，默认检查 `E:/repo/nul`；命令传入 `workdir: sub` 时，单独检查 `E:/repo/sub/nul`。
 
-不需要可以按 id 关掉，见下面的 `disabledRules`。
+- 会话开始执行步骤或切换工作目录时排队；本机 shell 调用结束后，再为该次执行目录排队。仅打开文件夹且尚未启动会话步骤时，不会触发。
+- `workdir` 优先，其次 `cwd`、`working_directory`、`workingDirectory`，相对路径基于捕获的会话目录；支持 Windows、MSYS `/e/project` 和 UNC 项目路径。不会退回到插件进程的 cwd。命令字符串内的 `cd` / `Set-Location` 不改变清理目标；请通过工具的 `workdir` / `cwd` 指定目标目录。
+- 默认延迟 **1500 ms**。同目录重复请求合并，每轮检查完成后至少 **10 秒**才再检查；同一插件实例全局串行。
+- 命令运行期间暂停该目录及上下级重叠目录的清理。收到后台 `jobId` 后，订阅宿主 `settled` 事件并核对 `jobs.get`；不轮询、不消费任务输出。仅 `completed` / `killed` 会解除暂停；`failed` 可能只是任务记录失败，不代表进程停止，因此继续保留暂停。
+- 固定探测 `nul` 的 **8 种 ASCII 大小写组合**，不随目录文件数增长；全都不存在时直接结束。命中后才核对父目录链、真实路径和文件身份，同一文件身份只处理一次。
+- 总耗时预算 **250 ms**，最多排队 **32 个目录**；历史记录和运行命令跟踪各最多 **128 项**。运行跟踪超限会停用自动清理，需重载插件恢复。使用异步 `lstat` / `realpath` / `unlink`，计时器 `unref`。卸载插件会撤销计时器和订阅，并中止后续删除。250 ms 是 I/O 间协作检查的预算，不能强行打断一次已经提交的磁盘或网络 I/O。
 
----
+## 删除安全边界
+
+自动删除意味着永久移除目标 `nul` 文件，不进入回收站；需要保留 NUL 测试样本的项目，请设置 `sanitize.enabled: false`。
+
+1. 只接受明确的会话/执行工作目录；拒绝盘符根、UNC 共享根、设备命名空间、模糊的盘符相对路径。未知或只读权限不清理；`workspace-write` 只清理会话工作区内的路径，外部目录需要宿主当前已授予 `danger-full-access`。工具参数里请求提升权限不算授权。
+2. 命中后逐级核对父目录真实路径和身份，跳过符号链接、junction、可识别的 reparse point；不递归删除任何目录。
+3. 只删除精确 NUL 名称的**普通文件**，跳过硬链接（`nlink != 1`）、新近/未来时间戳文件、尾部点或空格等模糊名称、无法确认身份的对象。默认要求文件至少 1 秒未修改。
+4. 删除前重新核对父目录链和文件 `dev/ino/size/mtime/ctime`，再次检查授权和取消状态；改变、失踪或访问失败就跳过。扫描产生的删除凭据只在内存中单次有效，不接受外部构造的候选。
+
+Node 标准 API 没有“核对 inode 并原子删除”的接口，也不能完整读取所有 Windows reparse tag。因此这些措施只能降低路径替换竞态风险，不能保证对抗并发恶意替换；不应在敌对进程持续改动的目录中启用自动删除。外部进程、命令内 `cd` / `Set-Location`、脚本自行启动的脱离宿主后台进程，也不在宿主任务跟踪范围内。
 
 ## 安装
 
+当前从 GitHub 或本地安装，**尚未发布 npm**：
+
 ```bash
-# 从 npm（发布后）
-dsh plugin add dsh-nul-guard
-
-# 本地开发版
-dsh plugin add file:E:/MyProject/dsh-nul-guard
+git clone https://github.com/ViCrack/dsh-nul-guard.git
+cd dsh-nul-guard
+# 安装本地目录，按自己的位置替换绝对路径
+dsh plugin --profile desktop add file:E:/MyProject/dsh-nul-guard
 ```
 
-`dsh plugin add` 会根据包里的 `cordis.patch.yml` 自动登记到 profile，**重开 DSH 生效**。启动日志里出现 `dsh-nul-guard` 即加载成功。
-
-手工注册的等价写法：
-
-```yaml
-- insert:
-    - id: dsh-nul-guard
-      name: dsh-nul-guard
-```
-
----
+安装器会登记依赖和 bundle。**重启 DSH** 才能让已经加载的旧版本更新；客户端页面刷新不等于宿主插件重载。其他 profile 请替换 `desktop`。
 
 ## 配置
 
-全部可选，写在 patch 的 `config:` 下：
+以下为 bundle 条目的配置示例。已安装时修改现有 `dsh-nul-guard` 条目，不要重复插入同 id；完整 patch 操作形式以当前 DSH 版本为准。
 
 ```yaml
-- insert:
-    - id: dsh-nul-guard
-      name: dsh-nul-guard
-      config:
-        enabled: true
-
-        # 哪些工具算「执行 shell 命令」，按工具名匹配
-        shellToolPattern: '^(?:bash|ops_bash|pwsh|ops_pwsh|powershell|shell|exec)$'
-
-        # 从参数里取命令文本的键，按顺序取第一个非空字符串
-        commandKeys: ['command', 'script', 'cmd', 'commandLine']
-
-        # 按 id 停用内置规则
-        disabledRules: ['raw-device-overwrite']
-
-        # 自定义规则（正则字符串，编译时去掉 g/y 标志，默认 i）
-        customRules:
-          - id: no-prod-sql
-            pattern: 'drop\s+database'
-            title: 禁止删库
-            reason: 生产库不在 agent 的操作范围内
-            fix: 走工单流程
-
-        sanitize:
-          enabled: true      # Windows 上自动清理非法设备名
-          depth: 3           # 向下扫描几层目录
-          maxEntries: 5000   # 单次扫描的条目上限
-          skipDirs: ['.git', 'node_modules', '.pnpm-store', '.cache']
-          throttleMs: 2000   # 同一目录两次扫描的最小间隔
-          log: true          # 清理结果写进日志
+id: dsh-nul-guard
+name: dsh-nul-guard
+config:
+  enabled: true
+  shellToolPattern: '^(?:bash|ops[-_]bash|pwsh|ops[-_]pwsh|powershell|shell|exec)$'
+  commandKeys: ['command', 'script', 'cmd', 'commandLine']
+  disabledRules: []
+  customRules: []
+  sanitize:
+    enabled: true
+    delayMs: 1500
+    throttleMs: 10000
+    maxDurationMs: 250
+    minAgeMs: 1000
+    maxPending: 32
+    maxTracked: 128
+    log: true
 ```
 
----
+旧版 `depth` / `maxEntries` / `skipDirs` 已不适用，传入时忽略并提示；现在不遍历任何目录条目。`shellToolPattern` 可以扩大**拦截**范围，但不会让远程 MCP 工具触发本机清理。
 
-## 拦截后的样子
-
-被拒绝时模型收到的是这段文本，不是静默改写：
-
-```
-[nul-guard] 已拦截：把下载输出写进 Windows 空设备名
-规则：nul-output
-原因：Windows 上没有 /dev/null：MSYS 会把该参数转成字符串 nul 交给 curl.exe，
-      而 cygwin 版 curl 不认设备名，于是当前目录里会多出一个真实的 nul 文件（内容就是响应体）。
-建议：改用 shell 重定向：`curl -s URL > /dev/null`；需要正文时写 `-o page.html` 再读文件。
-命令：curl -s -o /dev/null https://example.com
-```
-
-**为什么是拒绝而不是偷偷改写命令**：DSH 的 `tools/pre-execute` 契约里，`PreToolDecision` 只有 `allow` / `deny` / `cancel` / `ask` 四种，源码注释写得很明确——"Input rewriting is excluded because arguments are already logged and presented."（参数已经落盘并展示，事后偷偷改会和日志对不上）。所以护栏只能拒绝并给出正确写法。
-
----
-
-## 已知限制
-
-- 只拦截，不改写命令（契约限制，见上）。
-- 只覆盖参数里有命令文本的工具；MCP 远程执行要显式加进 `shellToolPattern`，例如 `execute_command$`。
-- 自动清理仅 Windows 生效，范围是工作目录前 `depth` 层，不是整块盘。
-- 清理依赖 `fs.unlinkSync` + `\\?\` 前缀，Windows 7 及以上有效；在非 NTFS 挂载点未见反例。
-- 与 `dsh-safeguard` 之类插件可以共存，但会各拦一次，建议只留一个。
-
----
-
-## 开发
+## 验证与限制
 
 ```bash
-npm test      # node --test，44 个用例，无需 DSH 运行时
-npm run check # 语法检查
+npm run check
+npm test
 ```
 
-测试不依赖真实设备名文件：`src/sanitize.js` 的 `fs` 是注入的，`test/sanitize.test.mjs` 用假 fs 驱动扫描与删除逻辑；真实删除路径由 `sweepDeviceNames` 本身负责，已在 Windows + cygwin 生成的真实 `nul`/`con` 上验证过。
+测试涵盖 NUL 规则、误匹配、固定次数查询且不枚举目录、删除前身份替换、目录链接、硬链接、越界路径、授权撤销、中止和时限；虚拟时钟验证延迟/节流、并发合并和队列限额；模拟 DSH 钩子验证执行 cwd、前后台完成、卸载和权限变化。CI 在 Windows / Ubuntu + Node 22 上运行。
 
-## License
+拦截只检查工具传入的命令字符串，不读取 `script_path` 指向的脚本，不求值变量、`eval`、编码命令或任意嵌套解释器。脚本调用仍可按显式工作目录安排清理。扫描因权限、上限或保守安全检查跳过时，文件可能留下；清理日志是证据，不能仅凭加载成功宣称所有文件已删除。
 
-MIT
+公开扫描 API 从 0.2.0 起为异步：`await scanDeviceNames(root, options)` / `await sweepDeviceNames(root, options)`。直接 `removeDeviceEntry` 必须传扫描返回的原始 `expected` 对象及 `root`。测试/调用方应检查 `removed`、`failed`、`skipped`、`truncated` 和 `aborted`，不要忽略失败。
+
+依据：[Windows 文件命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)、[Node.js 文件系统 API](https://nodejs.org/docs/latest-v22.x/api/fs.html)。
+
+MIT，见 [LICENSE](LICENSE)。

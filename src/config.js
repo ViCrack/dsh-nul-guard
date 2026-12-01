@@ -9,10 +9,9 @@
  */
 
 import { PREDEFINED_RULES, compileCustomRule } from './rules.js'
-import { DEFAULT_SKIP_DIRS } from './sanitize.js'
 
 /** Tool names treated as "runs a shell command" unless overridden. */
-export const DEFAULT_SHELL_TOOL_PATTERN = '^(?:bash|ops_bash|pwsh|ops_pwsh|powershell|shell|exec)$'
+export const DEFAULT_SHELL_TOOL_PATTERN = '^(?:bash|ops[-_]bash|pwsh|ops[-_]pwsh|powershell|shell|exec)$'
 
 /** Argument keys that carry a command line. */
 export const DEFAULT_COMMAND_KEYS = Object.freeze(['command', 'script', 'cmd', 'commandLine'])
@@ -25,10 +24,12 @@ export const DEFAULT_CONFIG = Object.freeze({
   customRules: Object.freeze([]),
   sanitize: Object.freeze({
     enabled: true,
-    depth: 3,
-    maxEntries: 5000,
-    skipDirs: DEFAULT_SKIP_DIRS,
-    throttleMs: 2000,
+    maxDurationMs: 250,
+    minAgeMs: 1000,
+    delayMs: 1500,
+    throttleMs: 10000,
+    maxPending: 32,
+    maxTracked: 128,
     log: true
   })
 })
@@ -55,7 +56,7 @@ function compileRules(rawCustomRules, warnings) {
 /**
  * Normalise user config into the runtime shape.
  * @param {any} raw
- * @returns {{ enabled: boolean, shellTool: RegExp, commandKeys: string[], rules: readonly import('./rules.js').Rule[], disabledRules: string[], sanitize: { enabled: boolean, depth: number, maxEntries: number, skipDirs: string[], throttleMs: number, log: boolean }, warnings: string[] }}
+ * @returns {{ enabled: boolean, shellTool: RegExp, commandKeys: string[], rules: readonly import('./rules.js').Rule[], disabledRules: string[], sanitize: object, warnings: string[] }}
  */
 export function resolveConfig(raw = {}) {
   const warnings = []
@@ -96,15 +97,17 @@ export function resolveConfig(raw = {}) {
   const rules = [...PREDEFINED_RULES, ...customRules]
 
   const rawSanitize = source.sanitize !== null && typeof source.sanitize === 'object' ? source.sanitize : {}
-  const skipDirs = Array.isArray(rawSanitize.skipDirs)
-    ? rawSanitize.skipDirs.filter((name) => typeof name === 'string' && name !== '')
-    : [...DEFAULT_SKIP_DIRS]
+  if (['depth', 'maxEntries', 'skipDirs'].some((key) => rawSanitize[key] !== undefined)) {
+    warnings.push('sanitize.depth/maxEntries/skipDirs 已忽略：现在只直接查找工作目录的 nul 文件，不枚举、不递归')
+  }
   const sanitize = {
     enabled: rawSanitize.enabled !== false,
-    depth: clampInt(rawSanitize.depth, DEFAULT_CONFIG.sanitize.depth, 1, 10),
-    maxEntries: clampInt(rawSanitize.maxEntries, DEFAULT_CONFIG.sanitize.maxEntries, 50, 50000),
-    skipDirs,
-    throttleMs: clampInt(rawSanitize.throttleMs, DEFAULT_CONFIG.sanitize.throttleMs, 0, 600000),
+    maxDurationMs: clampInt(rawSanitize.maxDurationMs, DEFAULT_CONFIG.sanitize.maxDurationMs, 25, 2000),
+    minAgeMs: clampInt(rawSanitize.minAgeMs, DEFAULT_CONFIG.sanitize.minAgeMs, 1000, 60000),
+    delayMs: clampInt(rawSanitize.delayMs, DEFAULT_CONFIG.sanitize.delayMs, 100, 60000),
+    throttleMs: clampInt(rawSanitize.throttleMs, DEFAULT_CONFIG.sanitize.throttleMs, 1000, 600000),
+    maxPending: clampInt(rawSanitize.maxPending, DEFAULT_CONFIG.sanitize.maxPending, 1, 128),
+    maxTracked: clampInt(rawSanitize.maxTracked, DEFAULT_CONFIG.sanitize.maxTracked, 16, 1024),
     log: rawSanitize.log !== false
   }
 

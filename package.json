@@ -1,7 +1,7 @@
 {
   "name": "dsh-nul-guard",
-  "version": "0.1.0",
-  "description": "Windows device-name guard for DeepSeek Harness: intercepts the shell spellings that create an undeletable nul/con/aux file, and sweeps those entries out of the workspace automatically.",
+  "version": "0.2.0",
+  "description": "Windows-only NUL file prevention and delayed cwd cleanup for DeepSeek Harness. No directory enumeration. 拦截常见 nul 错误写法，按命令工作目录延迟清理。",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -15,12 +15,13 @@
     "src",
     "cordis.patch.yml",
     "README.md",
+    "README.en.md",
     "CHANGELOG.md",
     "LICENSE",
     "package.json"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check src/rules.js && node --check src/sanitize.js && node --check src/config.js",
+    "check": "node --check index.js && node --check src/rules.js && node --check src/sanitize.js && node --check src/config.js && node --check src/workdirs.js && node --check src/scheduler.js && node --check src/integration.js",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {
@@ -37,8 +38,8 @@
   },
   "dsh": {
     "id": "dsh-nul-guard",
-    "name": "DSH Command Guard",
-    "version": "0.1.0",
+    "name": "DSH NUL Guard — Windows nul 文件防护",
+    "version": "0.2.0",
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
@@ -55,6 +56,12 @@
     "windows",
     "windows-guard",
     "dev-null",
+    "msys2",
+    "cygwin",
+    "powershell",
+    "git-bash",
+    "curl",
+    "file-cleanup",
     "guard",
     "security"
   ],
