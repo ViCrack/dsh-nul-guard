@@ -4,7 +4,7 @@ import { resolveConfig } from './src/config.js'
 import { mountCleanup } from './src/integration.js'
 
 export const name = 'dsh-nul-guard'
-export const version = '0.2.0'
+export const version = '0.3.0'
 
 function pickLogger(ctx) {
   try {
@@ -35,7 +35,20 @@ export function apply(ctx, config, dependencies = {}) {
   const logger = pickLogger(ctx)
   for (const warning of cfg.warnings) logger.warn(warning)
   if (!cfg.enabled) return
-  const cleaner = cfg.sanitize.enabled ? mountCleanup(ctx, cfg, logger, dependencies) : undefined
+  let cleaner
+  if (cfg.sanitize.enabled) {
+    if (typeof ctx.inject === 'function') {
+      // Only cleanup depends on directory/lifecycle services; prevention stays
+      // available while those services start, restart, or are absent.
+      ctx.inject(['agents', 'workingDirectory'], (scope) => {
+        const current = mountCleanup(scope, cfg, logger, dependencies)
+        cleaner = current
+        scope.effect(() => () => { if (cleaner === current) cleaner = undefined })
+      })
+    } else {
+      cleaner = mountCleanup(ctx, cfg, logger, dependencies)
+    }
+  }
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     const command = commandOf(exec, cfg)

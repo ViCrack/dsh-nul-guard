@@ -4,14 +4,14 @@ English · [简体中文](README.md)
 
 [![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Keep accidental `nul` files out of your Windows projects.**
+**Wait while the AI is busy, then check one `nul` path after the workspace settles.**
 
-DSH NUL Guard is a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) plugin that catches common commands that can create real NUL files, then cleans up leftovers after the command finishes. It checks known NUL paths in the command's working directory without listing project files.
+DSH NUL Guard is a Windows plugin for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It catches common commands that can create real NUL files, then delays cleanup until tracked AI activity and commands in the workspace have finished. Each check probes just one candidate path, `nul` in the execution directory, without listing project files.
 
 - **Catch the mistake before it runs.** Check common curl/wget output options, redirects and PowerShell file-output commands. Explain the problem and suggest a correction.
+- **Give the AI room to work.** Hold cleanup while the model is thinking, tools are running or tracked background jobs remain active. Sessions in the same plugin scope coordinate their workspace activity.
+- **Look up one path.** Probe only `<working-directory>/nul` per check and stop if it is absent. A candidate still requires identity, link and pre-deletion permission checks.
 - **Follow the execution directory.** Handle the current session directory as well as an explicit `workdir` or `cwd` supplied to a local shell tool.
-- **Keep lookup work bounded.** Probe up to eight NUL case variants, regardless of how many files the directory contains. No directory enumeration or recursion.
-- **Clean up after work has settled.** Delay and coalesce requests, wait for tracked jobs, and recheck permissions, paths and file identity before deletion.
 - **Run only on Windows.** On Linux, macOS and other platforms, register no hooks, check no commands and perform no cleanup I/O.
 
 Supports local `bash`, `ops_bash` / `ops-bash`, `pwsh`, `ops_pwsh` / `ops-pwsh` and related shell tools. All built-in rules, custom rules and cleanup are Windows-only. Zero runtime dependencies; requires Node.js 22.19.0+ and DSH 0.1.0-rc.5+.
@@ -32,7 +32,7 @@ curl -s https://example.com > /dev/null
 
 In PowerShell, `curl.exe https://example.com | Out-Null` discards the output. If you also need curl's `--write-out` result, redirecting stdout discards that too. Write the response body to an ordinary temporary file or use an HTTP API that exposes the body separately.
 
-Windows also reserves forms such as `NUL.txt`. Ordinary file operations may resolve these names as devices, which can make a real file difficult to inspect or delete. The cleaner addresses exact filesystem paths such as `\\?\<working-directory>\nul` and never calls `readdir` or `opendir`.
+Windows also reserves forms such as `NUL.txt`. Ordinary file operations may resolve these names as devices, which can make a real file difficult to inspect or delete. The cleaner probes the exact filesystem path `\\?\<working-directory>\nul` and does not call `readdir` or `opendir`.
 
 **Automatic deletion is limited to bare `nul`, including case variants.** It preserves `nul.txt`, `con`, `aux`, `prn`, `com1` and other names. Command prevention still flags NUL output paths with extensions.
 
@@ -56,20 +56,25 @@ The plugin also includes common destructive-command checks: `rm-recursive-root`,
 
 ## Delayed cleanup in the right directory
 
-The cleaner looks up `<working-directory>/nul` directly. It does not list even one level of directory entries, and there is no recursion-depth setting. With a session directory of `E:/repo`, the default target is `E:/repo/nul`; passing `workdir: sub` checks `E:/repo/sub/nul`.
+The cleaner looks up `<working-directory>/nul` directly, without enumeration or recursion. With a session directory of `E:/repo`, the default target is `E:/repo/nul`; passing `workdir: sub` checks `E:/repo/sub/nul`.
 
-- Queue cleanup when an agent step starts in a new session directory, and after a local shell call completes. Merely opening a folder without starting an agent step does not trigger it.
+- Queue cleanup at the first admitted agent step, when a later step observes a directory change, and after a local shell call completes. Merely opening a folder without starting an agent step does not trigger it.
 - Resolve `workdir` first, then `cwd`, `working_directory` and `workingDirectory`. Relative paths use the captured session directory. Windows paths, MSYS paths such as `/e/project`, and UNC project paths are supported. Never fall back to the plugin process's cwd. A `cd` / `Set-Location` inside the command string does not change the cleanup target; use the tool's `workdir` / `cwd` to specify that directory.
-- Wait **1,500 ms** by default, merge repeat requests, and leave at least **10 seconds** between completed checks of the same directory. One worker runs per plugin instance.
-- Hold cleanup while tracked commands run in the same or overlapping directories. For background jobs, subscribe to the host's `settled` events and check `jobs.get` to cover fast completion. Do not poll or consume job output. Only `completed` / `killed` release the hold. A `failed` record does not prove the process stopped, so it keeps cleanup on hold.
-- Probe the **eight ASCII case variants** of `nul`. When none exists, stop there. Only a hit requires checking the parent chain, canonical path and file identity; process each file identity once.
-- Use a **250 ms** cooperative budget and **32 pending directories**. History and running-command tracking each have a separate limit of **128 entries**. Exceeding the running-command limit disables cleanup until the plugin is reloaded. Use asynchronous `lstat`, `realpath` and `unlink`, with unreferenced timers. Disposal cancels pending work and subscriptions. The budget is checked between I/O operations; it cannot interrupt an in-flight disk or network operation.
+- While an agent is `running`, hold related cleanup for its original project directory, current session directory and explicit execution directories until it becomes `idle`. Sessions in the same plugin scope coordinate holds for matching, parent and child directories. A directory-change event immediately holds the new directory.
+- When the plugin loads or reloads with agents already running, their earlier explicit execution directories may be unknown. Pause all cleanup until those agents become idle, then wait the default 30 seconds. During normal operation, non-overlapping workspaces follow their own activity states.
+- Read cwd synchronously from the host's in-memory `workingDirectory.get(session)` during activity. Do not call `ensure` or issue a disk `stat` just to obtain the directory.
+- By default, wait **30 seconds** after the last request or the end of related activity; new requests restart that delay. Leave at least **60 seconds** after a completed check before checking the same directory again. Run one check at a time per plugin instance. `delayMs` accepts **1000–600000 ms**. With no pending directories, there is no timer and no periodic scanning.
+- Tracked commands hold both their workspace and actual execution directory. For background jobs, subscribe to the host's `settled` events and check `jobs.get` to cover fast completion. Do not poll or consume job output. Only `completed` / `killed` release the job's hold; `failed` or unknown outcomes do not prove the process stopped.
+- Probe only the lowercase `nul` path. If absent, the check ends after one `lstat`. Windows is case-insensitive by default, so this lookup can also find `NUL` / `NuL`. Other spellings may remain in a case-sensitive directory; the plugin makes no extra probes to find them. A candidate still requires parent-chain, canonical-path, link and file-identity checks, with permissions checked again before deletion.
+- Use a **250 ms** cooperative budget and **32 pending directories**. History, running commands, running agents and directory tracking are bounded by `maxTracked`, which defaults to **128 entries**. Exceeding safety-tracking limits disables cleanup until the plugin is reloaded. Use asynchronous `lstat`, `realpath` and `unlink`, with unreferenced timers. Disposal cancels pending work and subscriptions. The budget is checked between I/O operations; it cannot interrupt an in-flight disk or network operation.
+
+“Idle” means the agent states and tracked jobs visible within the same DSH process and plugin scope; it is not an OS-wide idle guarantee. Host maintenance that still reports `idle` cannot be distinguished this way. Activity in another DSH process, and background jobs that predate plugin loading whose cwd cannot be obtained, are also outside this coordination guarantee.
 
 ## Deletion boundaries
 
 Cleanup permanently removes the target NUL file; it does not send it to the Recycle Bin. Set `sanitize.enabled: false` in projects that intentionally keep NUL fixtures.
 
-1. Require an explicit session or execution directory. Reject volume roots, UNC share roots, device namespaces and ambiguous drive-relative paths. Unknown or read-only host policy means no cleanup. Under `workspace-write`, only paths inside the session workspace qualify; an outside directory needs an existing `danger-full-access` grant. Requesting elevation in tool arguments is not a grant.
+1. Require an explicit session or execution directory. Reject volume roots, UNC share roots, device namespaces and ambiguous drive-relative paths. Unknown or read-only host policy means no cleanup. Under `workspace-write`, only paths inside the session workspace qualify; an outside directory needs an existing `danger-full-access` grant. Requesting elevation in tool arguments is not a grant. The original project directory participates only in activity coordination and never widens cleanup permissions.
 2. Verify parent-directory identity and canonical paths after a candidate is found. Skip symlinks, junctions and detectable reparse points. Never recursively delete a directory.
 3. Delete only an exact NUL regular file. Preserve hard links (`nlink != 1`), recent or future timestamps, ambiguous trailing dots/spaces, and objects whose identity cannot be established. By default, require at least one second without modification.
 4. Recheck the parent chain and file `dev/ino/size/mtime/ctime`, permissions and cancellation immediately before deletion. Skip changed, missing or inaccessible objects. A deletion candidate is a single-use, in-memory capability returned by the scanner; a fabricated object is not accepted.
@@ -106,8 +111,8 @@ config:
   customRules: []
   sanitize:
     enabled: true
-    delayMs: 1500
-    throttleMs: 10000
+    delayMs: 30000
+    throttleMs: 60000
     maxDurationMs: 250
     minAgeMs: 1000
     maxPending: 32
@@ -124,7 +129,7 @@ npm run check
 npm test
 ```
 
-Tests cover NUL command detection and false positives, fixed-count lookup without enumeration, replacement before deletion, directory links, hard links, out-of-scope paths, permission revocation, cancellation and time budgets. Virtual clocks check delay, throttling, coalescing and queue limits. Host adapters check execution directories, foreground/background completion, disposal and permission changes. CI runs on Windows and Ubuntu with Node.js 22; non-Windows hosts verify inert behavior and use injected fixtures for Windows-specific logic.
+Tests cover NUL command detection and false positives, single-path lookup and case-sensitivity boundaries, replacement before deletion, directory links, hard links, out-of-scope paths, permission revocation, cancellation and time budgets. Virtual clocks check delay, throttling, coalescing and queue limits. Host adapters check execution directories, foreground/background completion, disposal and permission changes. CI runs on Windows and Ubuntu with Node.js 22; non-Windows hosts verify inert behavior and use injected fixtures for Windows-specific logic.
 
 Prevention inspects command strings supplied to tools. It does not read a `script_path` file or evaluate variables, `eval`, encoded commands or arbitrary nested interpreters. Script calls can still schedule cleanup in their explicit working directory. Permission checks, limits or conservative identity checks may leave a file in place; successful loading alone does not prove deletion.
 

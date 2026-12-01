@@ -13,8 +13,6 @@ import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { DEVICE_NAME } from './rules.js'
 
-// Fixed spellings also cover case-sensitive Windows directories without listing.
-const NUL_NAMES = Object.freeze(['nul', 'nuL', 'nUl', 'nUL', 'Nul', 'NuL', 'NUl', 'NUL'])
 const isNulName = (name) => typeof name === 'string' && /^[nN][uU][lL]$/.test(name)
 
 const win = path.win32
@@ -267,43 +265,39 @@ async function scanInto(root, ctx, report) {
   if (ctx.platform !== 'win32') throw new SafetyError('UNSUPPORTED_PLATFORM', 'Cleanup is Windows-only', root)
   const parsed = scanRoot(root)
   report.root = parsed.path
-  let chain
-  const seen = new Set()
-  for (const name of NUL_NAMES) {
+  ctx.check()
+  // Rely on Windows' default case-insensitive lookup. A case-sensitive
+  // directory may leave other spellings untouched; never enumerate to find them.
+  const full = win.join(parsed.path, 'nul')
+  report.scanned = 1
+  report.visited = 1
+  let stat
+  try { stat = await lstat(ctx, full) } catch (error) {
+    if (error instanceof StopError) throw error
+    if (error?.code !== 'ENOENT') record(report, error, full, 'probe')
     ctx.check()
-    const full = win.join(parsed.path, name)
-    report.scanned += 1
-    report.visited = report.scanned
-    let stat
-    try { stat = await lstat(ctx, full) } catch (error) {
-      if (error instanceof StopError) throw error
-      if (error?.code !== 'ENOENT') record(report, error, full, 'probe')
-      continue
+    return
+  }
+  try {
+    const probed = fileIdentity(ctx, stat, full)
+    // The common no-nul case costs exactly one lstat call. Ancestor
+    // verification is deferred until a possible file exists; probing grants
+    // no deletion authority and never enumerates a directory.
+    const chain = await rootChain(ctx, parsed)
+    await validateChain(ctx, chain)
+    const resolved = await io(ctx, 'realpath', full, () => ctx.fs.realpath(toExtendedPath(full)))
+    const canonical = windowsPath(resolved).path
+    if (win.dirname(canonical) !== parsed.path || !isNulName(win.basename(canonical))) {
+      throw new SafetyError('PATH_REDIRECTED', 'Only basename case aliases within the exact verified parent are accepted', full)
     }
-    try {
-      const probed = fileIdentity(ctx, stat, full)
-      const key = `${probed.dev}:${probed.ino}`
-      if (seen.has(key)) continue
-      // The common no-nul case costs exactly eight lstat calls. Ancestor
-      // verification is deferred until a possible file exists; probing grants
-      // no deletion authority and never enumerates a directory.
-      if (!chain) chain = await rootChain(ctx, parsed)
-      await validateChain(ctx, chain)
-      const resolved = await io(ctx, 'realpath', full, () => ctx.fs.realpath(toExtendedPath(full)))
-      const canonical = windowsPath(resolved).path
-      if (win.dirname(canonical) !== parsed.path || !isNulName(win.basename(canonical))) {
-        throw new SafetyError('PATH_REDIRECTED', 'Only basename case aliases within the exact verified parent are accepted', full)
-      }
-      const identity = await inspectFile(ctx, canonical, probed)
-      await validateChain(ctx, chain)
-      const expected = Object.freeze(identity)
-      credentials.set(expected, { root: parsed.path, path: canonical, chain, fs: ctx.fs })
-      report.found.push(Object.freeze({ path: canonical, name: win.basename(canonical), root: parsed.path, expected }))
-      seen.add(key)
-    } catch (error) {
-      if (error instanceof StopError) throw error
-      record(report, error, full, 'verify')
-    }
+    const identity = await inspectFile(ctx, canonical, probed)
+    await validateChain(ctx, chain)
+    const expected = Object.freeze(identity)
+    credentials.set(expected, { root: parsed.path, path: canonical, chain, fs: ctx.fs })
+    report.found.push(Object.freeze({ path: canonical, name: win.basename(canonical), root: parsed.path, expected }))
+  } catch (error) {
+    if (error instanceof StopError) throw error
+    record(report, error, full, 'verify')
   }
   ctx.check()
 }
@@ -312,7 +306,8 @@ async function scanInto(root, ctx, report) {
  * @typedef {object} ScanOptions
  * @property {object} [fs] promises surface: lstat, realpath, unlink (or fs.promises)
  * @property {string} [platform] defaults to process.platform; win32 may be injected in tests
- * Fixed scope: exact nul basename, eight case spellings, immediate root only.
+ * Fixed scope: one lowercase nul lookup, immediate root only; no directory enumeration.
+ * Windows resolves basename case aliases unless the directory is case-sensitive.
  * @property {number} [maxDurationMs=250] cooperative total budget, including deletion in sweep
  * @property {number} [minAgeMs=1000] minimum mtime age; zero disables this extra guard
  * @property {AbortSignal} [signal]

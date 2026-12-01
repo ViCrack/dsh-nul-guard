@@ -4,16 +4,16 @@
 
 [![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**让 Windows 项目少一个删不掉的 `nul` 文件。**
+**AI 忙时不扫，空闲后单查一次 `nul`。**
 
-DSH NUL Guard 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 拦截容易生成真实 NUL 文件的命令，并在命令结束后延迟清理遗留文件。只直接查询执行目录里的 `nul`，不遍历项目文件。
+DSH NUL Guard 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的 Windows 插件：拦截容易生成真实 NUL 文件的命令，等工作区内可跟踪的 AI 活动和命令结束后，再延迟清理遗留文件。每轮只探测执行目录下的 `nul` 这一个候选路径，不遍历项目文件。
 
-*Prevent accidental Windows NUL files and clean up leftovers in the command's working directory, without directory enumeration.*
+*Wait while the AI is busy, then check one `nul` path after the workspace settles.*
 
 - **执行前拦截，并给出改法。** 识别常见 curl/wget 输出参数、重定向和 PowerShell 写文件错误，返回原因与修正建议。
+- **AI 忙时让路。** 模型思考、执行工具和已跟踪后台任务期间暂停相关工作区清理；同一插件范围内的多个会话共同协调。
+- **只查一个路径。** 每轮只探测 `<工作目录>/nul`，没有文件就结束；发现候选后才做身份、链接和删除前权限复核。
 - **跟着命令的目录走。** 既检查当前会话目录，也处理工具显式传入的 `workdir` / `cwd`。
-- **目录再大，候选查询次数也固定。** 最多探测 8 个 NUL 大小写路径，不枚举、不递归。
-- **后台延迟，删除前复核。** 合并重复请求、等待已跟踪任务结束，核对权限、路径和文件身份。
 - **仅 Windows 启用。** Linux、macOS 等平台不注册钩子、不拦截命令、不访问清理目录。
 
 支持 `bash`、`ops_bash` / `ops-bash`、`pwsh`、`ops_pwsh` / `ops-pwsh` 等本机 shell 工具。所有内置规则、自定义规则和自动清理都只在 Windows 生效。零运行时依赖，需要 Node.js 22.19.0+、DSH 0.1.0-rc.5+。
@@ -32,7 +32,7 @@ curl -s https://example.com > /dev/null
 
 PowerShell 可以使用 `curl.exe https://example.com | Out-Null`。如果需要 HTTP 状态码等 `--write-out` 输出，直接重定向 stdout 会连状态码一起丢弃；应把正文写入普通临时文件，或用能单独处理正文的 HTTP API。
 
-`NUL` 是保留名，Windows 还把 `NUL.txt` 等带扩展名形式视为同一设备。普通文件操作可能被解析到设备，导致真实文件无法正常查看或删除（常见现象是资源管理器提示“无效的文件名”或“找不到该项目”）。清理器直接检查 `\\?\<工作目录>\nul` 等固定大小写路径；不调用 `readdir` / `opendir`，不读取任何其他条目。
+`NUL` 是保留名，Windows 还把 `NUL.txt` 等带扩展名形式视为同一设备。普通文件操作可能被解析到设备，导致真实文件无法正常查看或删除（常见现象是资源管理器提示“无效的文件名”或“找不到该项目”）。清理器直接检查 `\\?\<工作目录>\nul` 这一个候选路径；不调用 `readdir` / `opendir`，不枚举其他条目。
 
 **自动删除范围仅为裸文件名 `nul` 的大小写变体。** `nul.txt`、`con`、`aux`、`prn`、`com1` 等均不自动删除；命令输出预防仍拦截指向 NUL 的扩展形式。
 
@@ -56,20 +56,25 @@ Bash `> /dev/null`、PowerShell `> $null` / `Out-Null` 和普通文件输出会�
 
 ## 按执行目录延迟清理
 
-直接定位 `<工作目录>/nul`，不扫描一层文件列表，也没有递归深度选项。会话目录为 `E:/repo` 时，默认检查 `E:/repo/nul`；命令传入 `workdir: sub` 时，单独检查 `E:/repo/sub/nul`。
+直接定位 `<工作目录>/nul`，不枚举、不递归。会话目录为 `E:/repo` 时，默认检查 `E:/repo/nul`；命令传入 `workdir: sub` 时，单独检查 `E:/repo/sub/nul`。
 
-- 会话开始执行步骤或切换工作目录时排队；本机 shell 调用结束后，再为该次执行目录排队。仅打开文件夹且尚未启动会话步骤时，不会触发。
+- 首个获准执行的 agent 步骤、后续步骤观察到的目录变化，以及本机 shell 调用结束时会排队。仅打开文件夹而没有启动会话步骤，不会触发。
 - `workdir` 优先，其次 `cwd`、`working_directory`、`workingDirectory`，相对路径基于捕获的会话目录；支持 Windows、MSYS `/e/project` 和 UNC 项目路径。不会退回到插件进程的 cwd。命令字符串内的 `cd` / `Set-Location` 不改变清理目标；请通过工具的 `workdir` / `cwd` 指定目标目录。
-- 默认延迟 **1500 ms**。同目录重复请求合并，每轮检查完成后至少 **10 秒**才再检查；同一插件实例全局串行。
-- 命令运行期间暂停该目录及上下级重叠目录的清理。收到后台 `jobId` 后，订阅宿主 `settled` 事件并核对 `jobs.get`；不轮询、不消费任务输出。仅 `completed` / `killed` 会解除暂停；`failed` 可能只是任务记录失败，不代表进程停止，因此继续保留暂停。
-- 固定探测 `nul` 的 **8 种 ASCII 大小写组合**，不随目录文件数增长；全都不存在时直接结束。命中后才核对父目录链、真实路径和文件身份，同一文件身份只处理一次。
-- 总耗时预算 **250 ms**，最多排队 **32 个目录**；历史记录和运行命令跟踪各最多 **128 项**。运行跟踪超限会停用自动清理，需重载插件恢复。使用异步 `lstat` / `realpath` / `unlink`，计时器 `unref`。卸载插件会撤销计时器和订阅，并中止后续删除。250 ms 是 I/O 间协作检查的预算，不能强行打断一次已经提交的磁盘或网络 I/O。
+- agent 处于 `running` 时，原始项目目录、当前会话目录和显式执行目录都会暂停相关清理，直到 `idle`。同一插件 scope 内跨会话协调，同目录及上下级重叠目录都会等待。目录切换事件会立即暂停新目录的清理。
+- 插件加载或热重载时，若已有 agent 正在运行，其先前的显式执行目录可能未知，因此先暂停全部清理，等这些 agent 都空闲后再等待默认 30 秒。正常运行中，不重叠的工作区按各自忙闲状态安排清理。
+- 活动期间通过宿主 `workingDirectory.get(session)` 同步读取内存中的 cwd，不调用 `ensure`，不为取得目录而做磁盘 `stat`。
+- 默认在最后一次请求或相关活动结束后等待 **30 秒**，期间有新请求就重新计时。同目录每轮检查完成后至少 **60 秒**才再次检查；同一插件实例串行执行。`delayMs` 可设为 **1000–600000 ms**。没有待处理目录就不启动计时器，不做周期扫描。
+- 已跟踪命令同时暂停工作区和实际执行目录的清理。收到后台 `jobId` 后，订阅宿主 `settled` 事件并核对 `jobs.get`；不轮询、不消费任务输出。仅 `completed` / `killed` 会解除任务的暂停；`failed` 或未知状态不能证明进程停止，因此继续等待。
+- 每轮只探测小写 `nul` 路径；不存在时只需一次 `lstat` 就结束。Windows 默认不区分大小写，因此同一次查询也能找到 `NUL` / `NuL`。开启大小写敏感的目录可能留下其他拼写，插件不会额外探测。发现候选后仍会核对父目录链、真实路径、链接和文件身份，并在删除前复核权限。
+- 总耗时预算 **250 ms**，最多排队 **32 个目录**；历史记录、运行命令、运行 agent 和目录跟踪受 `maxTracked` 限制，默认 **128 项**。安全跟踪超限会停用自动清理，需重载插件恢复。使用异步 `lstat` / `realpath` / `unlink`，计时器 `unref`。卸载插件会撤销计时器和订阅，并中止后续删除。250 ms 是 I/O 间协作检查的预算，不能强行打断一次已经提交的磁盘或网络 I/O。
+
+这里的“空闲”以同一 DSH 进程、同一插件 scope 可观察到的 agent 状态和已跟踪任务为准，不保证操作系统全局空闲。宿主 maintenance 仍公开为 `idle` 时无法据此识别活动；另一 DSH 进程，以及插件加载前已存在且无法取得 cwd 的后台任务，也不在这一协调保证内。
 
 ## 删除安全边界
 
 自动删除意味着永久移除目标 `nul` 文件，不进入回收站；需要保留 NUL 测试样本的项目，请设置 `sanitize.enabled: false`。
 
-1. 只接受明确的会话/执行工作目录；拒绝盘符根、UNC 共享根、设备命名空间、模糊的盘符相对路径。未知或只读权限不清理；`workspace-write` 只清理会话工作区内的路径，外部目录需要宿主当前已授予 `danger-full-access`。工具参数里请求提升权限不算授权。
+1. 只接受明确的会话/执行工作目录；拒绝盘符根、UNC 共享根、设备命名空间、模糊的盘符相对路径。未知或只读权限不清理；`workspace-write` 只清理会话工作区内的路径，外部目录需要宿主当前已授予 `danger-full-access`。工具参数里请求提升权限不算授权。原始项目目录仅参与忙闲协调，不扩大清理授权范围。
 2. 命中后逐级核对父目录真实路径和身份，跳过符号链接、junction、可识别的 reparse point；不递归删除任何目录。
 3. 只删除精确 NUL 名称的**普通文件**，跳过硬链接（`nlink != 1`）、新近/未来时间戳文件、尾部点或空格等模糊名称、无法确认身份的对象。默认要求文件至少 1 秒未修改。
 4. 删除前重新核对父目录链和文件 `dev/ino/size/mtime/ctime`，再次检查授权和取消状态；改变、失踪或访问失败就跳过。扫描产生的删除凭据只在内存中单次有效，不接受外部构造的候选。
@@ -106,8 +111,8 @@ config:
   customRules: []
   sanitize:
     enabled: true
-    delayMs: 1500
-    throttleMs: 10000
+    delayMs: 30000
+    throttleMs: 60000
     maxDurationMs: 250
     minAgeMs: 1000
     maxPending: 32
@@ -124,7 +129,7 @@ npm run check
 npm test
 ```
 
-测试涵盖 NUL 规则、误匹配、固定次数查询且不枚举目录、删除前身份替换、目录链接、硬链接、越界路径、授权撤销、中止和时限；虚拟时钟验证延迟/节流、并发合并和队列限额；模拟 DSH 钩子验证执行 cwd、前后台完成、卸载和权限变化。CI 在 Windows / Ubuntu + Node 22 上运行。
+测试涵盖 NUL 规则、误匹配、单路径查询和大小写边界、删除前身份替换、目录链接、硬链接、越界路径、授权撤销、中止和时限；虚拟时钟验证延迟/节流、并发合并和队列限额；模拟 DSH 钩子验证执行 cwd、前后台完成、卸载和权限变化。CI 在 Windows / Ubuntu + Node 22 上运行。
 
 拦截只检查工具传入的命令字符串，不读取 `script_path` 指向的脚本，不求值变量、`eval`、编码命令或任意嵌套解释器。脚本调用仍可按显式工作目录安排清理。扫描因权限、上限或保守安全检查跳过时，文件可能留下；清理日志是证据，不能仅凭加载成功宣称所有文件已删除。
 

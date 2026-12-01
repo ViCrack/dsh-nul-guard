@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0
+
+- AI 忙时暂停相关工作区清理，空闲后再检查。跟踪 agent 的 `running` / `idle`，覆盖模型思考、工具执行、目录切换和同一插件 scope 内的跨会话活动；加载或热重载时已有 agent 在运行，则暂停全部清理，等它们空闲后再延迟检查，以覆盖先前显式执行目录未知的情况；正常运行中不重叠的工作区各自协调。
+- 原始项目目录、当前会话目录和显式执行目录共同参与忙闲协调；已跟踪命令同时持有工作区和实际执行目录。原始项目目录不扩大删除授权，后台任务仍仅在 `completed` / `killed` 后释放，`failed` 或未知状态继续等待。
+- 活动期间从宿主 `workingDirectory.get(session)` 同步读取内存 cwd，不调用 `ensure` 或为读取目录做磁盘 `stat`。
+- 每轮只探测 `<工作目录>/nul` 一次，不枚举、不递归；不存在时只需一次 `lstat`。Windows 默认大小写不敏感时可找到 `NUL` / `NuL`；大小写敏感目录可能留下其他拼写，不额外探测。发现候选后保留身份、链接、权限和删除前复核。
+- 默认等待最后一次请求或相关活动结束后 30 秒（`delayMs: 30000`，可设为 1000–600000 ms），同目录检查完成后至少间隔 60 秒（`throttleMs: 60000`）。重复请求重新计时；没有待处理目录就不启动计时器，不周期扫描、不轮询任务。
+- 保持 Windows-only、原有安全检查及 250 ms 预算、32 个待处理目录和默认 128 项跟踪上限；运行 agent 和目录同样受限。文档说明 maintenance 公开状态仍为 `idle`、外部进程、另一个 DSH 进程及加载前 cwd 不明后台任务的协调边界，不承诺系统全局空闲。
+
+### English
+
+- Hold related workspace cleanup while the AI is busy, then check after it becomes idle. Track agent `running` / `idle` through model thinking, tool execution, directory changes and sessions in the same plugin scope; if agents are already running at load or reload, pause all cleanup until they become idle, then apply the delay because their earlier explicit execution directories may be unknown. Non-overlapping workspaces coordinate independently during normal operation.
+- Coordinate activity across original project, current session and explicit execution directories. Tracked commands hold both their workspace and actual execution directory. The original project directory never widens deletion permissions; background holds still release only for `completed` / `killed`, while `failed` and unknown outcomes keep them in place.
+- Read cwd synchronously through the host's in-memory `workingDirectory.get(session)` during activity, without `ensure` or disk `stat` for directory lookup.
+- Probe only `<working-directory>/nul` once per check, without enumeration or recursion; an absent file costs one `lstat`. Default Windows case-insensitive lookup can find `NUL` / `NuL`; other spellings may remain in case-sensitive directories, with no additional probes. Candidates retain identity, link, permission and pre-deletion checks.
+- Wait 30 seconds after the last request or related activity by default (`delayMs: 30000`, configurable from 1000–600000 ms), with at least 60 seconds after a completed check before checking that directory again (`throttleMs: 60000`). Repeat requests restart the delay. No pending directories means no timer; there is no periodic scanning or job polling.
+- Retain Windows-only behavior, existing safety checks, the 250 ms budget, 32 pending directories and the default tracking limit of 128, also applied to running agents and directories. Document the limits for maintenance that still reports `idle`, external processes, another DSH process and pre-existing background jobs with unknown cwd; do not claim OS-wide idleness.
+
 ## 0.2.0
 
 - 仅在 Windows 启用插件；Linux/macOS 不挂钩、不拦截、不清理。扩展常见 curl/wget、写文件及重定向 NUL 错误形式。

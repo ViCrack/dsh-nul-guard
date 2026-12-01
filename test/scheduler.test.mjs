@@ -24,7 +24,7 @@ function fixture(sweep = async () => ({}), config = {}) {
 }
 const granted = { allowed: () => true }
 
-it('coalesces a burst case-insensitively without indefinite postponement', async () => {
+it('coalesces a same-tick burst and throttles checks after completed work', async () => {
   const f = fixture()
   for (let n = 0; n < 1000; n++) f.scheduler.schedule(n % 2 ? 'C:\\repo' : 'c:/repo/', granted)
   assert.equal(f.scheduler.stats().pending, 1)
@@ -37,6 +37,22 @@ it('coalesces a burst case-insensitively without indefinite postponement', async
   assert.equal(f.calls.length, 1)
   await f.advance(1)
   assert.equal(f.calls.length, 2)
+  f.scheduler.dispose()
+})
+
+it('waits until the last activity even when a burst lasts longer than the delay', async () => {
+  const f = fixture()
+  for (let n = 0; n < 100; n++) {
+    f.scheduler.schedule('C:/busy', granted)
+    await f.advance(9)
+    assert.equal(f.calls.length, 0)
+  }
+  assert.equal(f.scheduler.stats().pending, 1)
+  await f.advance(1)
+  assert.equal(f.calls.length, 1)
+  await f.advance(1000)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.timers.size, 0)
   f.scheduler.dispose()
 })
 
@@ -87,7 +103,14 @@ it('cancels in-flight IO and revokes unlink permission when a command starts', a
   const release = f.scheduler.hold('C:/repo')
   assert.equal(captured.signal.aborted, true)
   assert.equal(captured.authorize(), false)
+  assert.equal(f.scheduler.stats().pending, 1)
   release()
+  finish({})
+  await drain()
+  await f.advance(49)
+  assert.equal(f.calls.length, 1)
+  await f.advance(1)
+  assert.equal(f.calls.length, 2) // No new command/step was needed to retry.
   finish({})
   await drain()
   f.scheduler.dispose()

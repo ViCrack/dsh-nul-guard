@@ -1,6 +1,6 @@
 # Register the guard in a DSH profile.
 #
-# Installing this package with `dsh plugin --profile desktop add file:<path>` registers the bundle; this file
+# Installing this package with `dsh plugin --profile desktop add link:<path>` registers the bundle; this file
 # is what the package's `dsh.bundle.patch` points at, so installing the package
 # is enough.
 - insert:
@@ -10,5 +10,5 @@
       #   disabledRules: ['raw-device-overwrite']
       #   shellToolPattern: '^(?:bash|ops[-_]bash|pwsh|ops[-_]pwsh|execute_command)$'
       #   sanitize:
-      #     delayMs: 1500  # exact nul lookup only; no directory enumeration
+      #     delayMs: 30000  # wait after workspace idle; no polling or enumeration
       #     log: true

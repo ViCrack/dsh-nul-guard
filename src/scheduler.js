@@ -12,10 +12,12 @@ export function createCleanupScheduler(options, dependencies) {
   let timer
   let disposed = false
   let dropped = 0
+  let paused = 0
   const emit = (result) => { try { report(result) } catch { /* Logging never rejects the background worker. */ } }
 
   const contains = (root, dir) => dir === root || dir.startsWith(root + '\\')
-  const blocked = (key) => [...held.keys()].some((entry) => contains(entry, key) || contains(key, entry))
+  const overlaps = (a, b) => contains(a, b) || contains(b, a)
+  const blocked = (item) => paused > 0 || [...held.keys()].some((entry) => overlaps(entry, item.key) || [...item.workspaces].some((scope) => overlaps(entry, scope)))
 
   function disarm() {
     if (timer !== undefined) clearTimer(timer)
@@ -25,7 +27,7 @@ export function createCleanupScheduler(options, dependencies) {
   function arm() {
     disarm()
     if (disposed || active) return
-    const ready = [...pending.values()].filter((item) => !blocked(item.key))
+    const ready = [...pending.values()].filter((item) => !blocked(item))
     if (!ready.length) return
     const due = Math.min(...ready.map((item) => item.due))
     timer = setTimer(() => { timer = undefined; void pump() }, Math.max(0, due - now()))
@@ -34,20 +36,20 @@ export function createCleanupScheduler(options, dependencies) {
 
   async function pump() {
     if (disposed || active) return
-    const item = [...pending.values()].filter((entry) => !blocked(entry.key) && entry.due <= now())
+    const item = [...pending.values()].filter((entry) => !blocked(entry) && entry.due <= now())
       .sort((a, b) => a.due - b.due)[0]
     if (!item) { arm(); return }
     pending.delete(item.key)
     const controller = new AbortController()
-    active = { key: item.key, controller }
+    active = { item, controller }
     const abort = () => controller.abort()
     item.signal?.addEventListener('abort', abort, { once: true })
     try {
       if (!item.signal?.aborted && !disposed && await item.allowed()) {
-        if (!controller.signal.aborted && !blocked(item.key)) {
+        if (!controller.signal.aborted && !blocked(item)) {
           const result = await sweep(item.dir, {
             ...options, signal: controller.signal,
-            authorize: () => !disposed && !controller.signal.aborted && !item.signal?.aborted && !blocked(item.key) && item.allowed() === true
+            authorize: () => !disposed && !controller.signal.aborted && !item.signal?.aborted && !blocked(item) && item.allowed() === true
           })
           if (!disposed) emit(result)
         }
@@ -67,16 +69,52 @@ export function createCleanupScheduler(options, dependencies) {
     }
   }
 
-  function schedule(dir, { allowed = () => false, signal } = {}) {
+  function schedule(dir, { allowed = () => false, signal, workspace = dir, workspaces: scopes = [workspace] } = {}) {
     if (disposed || signal?.aborted) return false
     const key = keyOf(dir)
     const previous = pending.get(key)
     if (!previous && pending.size >= options.maxPending) { dropped += 1; return false }
+    const workspaces = new Set(previous?.workspaces)
+    for (const scope of scopes) workspaces.add(keyOf(scope))
+    if (workspaces.size > options.maxTracked) { dropped += 1; dispose(); return false }
     const due = Math.max(now() + options.delayMs, (lastRun.get(key) ?? -Infinity) + options.throttleMs)
-    // A burst coalesces into its first delayed run rather than postponing forever.
-    pending.set(key, { key, dir, allowed, signal, due: previous ? Math.min(previous.due, due) : due })
+    // Cleanup is expendable: wait for the LAST activity, even during a long burst.
+    pending.set(key, { key, dir, allowed, signal, workspaces, due: previous ? Math.max(previous.due, due) : due })
     arm()
     return true
+  }
+
+  function interrupt() {
+    if (active && blocked(active.item) && !active.controller.signal.aborted) {
+      active.controller.abort()
+      // A new turn can interrupt a check with no subsequent command. Retain
+      // one dirty item so its next idle window still gets a chance to clean.
+      const item = active.item
+      const queued = pending.get(item.key)
+      schedule(item.dir, {
+        allowed: queued?.allowed ?? item.allowed,
+        signal: queued?.signal ?? item.signal,
+        workspaces: item.workspaces
+      })
+    }
+  }
+
+  // Startup may miss an already-running tool's explicit cwd. Temporarily
+  // pause all cleanup until that pre-existing driver reaches idle.
+  function pause() {
+    if (disposed) return () => {}
+    if (paused >= options.maxTracked) { dropped += 1; dispose(); return () => {} }
+    paused++
+    interrupt()
+    arm()
+    let released = false
+    return () => {
+      if (released || disposed) return
+      released = true
+      paused--
+      for (const item of pending.values()) item.due = Math.max(item.due, now() + options.delayMs)
+      arm()
+    }
   }
 
   function hold(dir) {
@@ -89,7 +127,7 @@ export function createCleanupScheduler(options, dependencies) {
       return () => {}
     }
     held.set(key, (held.get(key) ?? 0) + 1)
-    if (active && blocked(active.key)) active.controller.abort()
+    interrupt()
     arm()
     let released = false
     return () => {
@@ -99,7 +137,7 @@ export function createCleanupScheduler(options, dependencies) {
       if (remaining > 0) held.set(key, remaining)
       else held.delete(key)
       for (const item of pending.values()) {
-        if (contains(item.key, key) || contains(key, item.key)) item.due = Math.max(item.due, now() + options.delayMs)
+        if (overlaps(item.key, key) || [...item.workspaces].some((scope) => overlaps(scope, key))) item.due = Math.max(item.due, now() + options.delayMs)
       }
       arm()
     }
@@ -112,10 +150,11 @@ export function createCleanupScheduler(options, dependencies) {
     pending.clear()
     held.clear()
     lastRun.clear()
+    paused = 0
   }
 
   return {
-    schedule, hold, dispose,
-    stats: () => ({ pending: pending.size, held: held.size, tracked: lastRun.size, running: Boolean(active), dropped, disposed })
+    schedule, hold, pause, dispose,
+    stats: () => ({ pending: pending.size, held: held.size, paused, tracked: lastRun.size, running: Boolean(active), dropped, disposed })
   }
 }

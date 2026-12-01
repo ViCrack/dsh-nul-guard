@@ -1,7 +1,7 @@
 {
   "name": "dsh-nul-guard",
-  "version": "0.2.0",
-  "description": "Windows-only NUL file prevention and delayed cwd cleanup for DeepSeek Harness. No directory enumeration. 拦截常见 nul 错误写法，按命令工作目录延迟清理。",
+  "version": "0.3.0",
+  "description": "Windows NUL file guard for DeepSeek Harness. One cwd/nul lookup after workspace idle, no directory scans or polling. 拦截 nul 错误写法，AI 忙时不扫，工作区空闲后单次清理。",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -39,7 +39,7 @@
   "dsh": {
     "id": "dsh-nul-guard",
     "name": "DSH NUL Guard — Windows nul 文件防护",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "bundle": {
       "patch": "./cordis.patch.yml"
     }

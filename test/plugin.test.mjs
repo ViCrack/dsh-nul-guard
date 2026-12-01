@@ -11,6 +11,7 @@ function createCtx(extra = {}) {
   const disposers = []
   return {
     handlers, logs, disposers,
+    agents: { list: () => [] },
     on(event, handler) { handlers.set(event, handler); return () => handlers.delete(event) },
     effect(setup) { disposers.push(setup()) },
     logger: { info: (message) => logs.push(['info', message]), warn: (message) => logs.push(['warn', message]) },
@@ -23,7 +24,7 @@ const enter = async () => ({ kind: 'enter', messages: [] })
 
 it('exports plugin identity, mounts Windows cleanup, and supports disabling each half', () => {
   assert.equal(name, 'dsh-nul-guard')
-  assert.equal(version, '0.2.0')
+  assert.equal(version, '0.3.0')
   const ctx = createCtx()
   apply(ctx, {}, { platform: 'win32' })
   for (const key of ['tools/pre-execute', 'tools/post-execute', 'agent/pre-step']) assert.equal(typeof ctx.handlers.get(key), 'function')
@@ -34,6 +35,27 @@ it('exports plugin identity, mounts Windows cleanup, and supports disabling each
   const rulesOnly = createCtx()
   apply(rulesOnly, { sanitize: { enabled: false } })
   assert.deepEqual([...rulesOnly.handlers.keys()], ['tools/pre-execute'])
+})
+
+it('waits for lifecycle services without disabling prevention and remounts cleanup on recovery', async () => {
+  let load
+  let cleanups = 0
+  const ctx = createCtx({ inject(deps, callback) {
+    assert.deepEqual(deps, ['agents', 'workingDirectory'])
+    load = callback
+  } })
+  apply(ctx, {}, { schedulerFactory: () => ({ dispose() { cleanups++ } }) })
+  assert.deepEqual([...ctx.handlers.keys()], ['tools/pre-execute'])
+  const bad = { name: 'ops_bash', arguments: { command: 'curl -o NUL URL' } }
+  assert.equal((await ctx.handlers.get('tools/pre-execute')(bad, allow)).kind, 'deny')
+  for (let n = 0; n < 2; n++) {
+    const scope = createCtx()
+    load(scope)
+    assert.equal(typeof scope.handlers.get('agent/status'), 'function')
+    for (const dispose of scope.disposers) dispose()
+    assert.equal((await ctx.handlers.get('tools/pre-execute')(bad, allow)).kind, 'deny')
+  }
+  assert.equal(cleanups, 2)
 })
 
 it('denies destructive commands with an actionable reason and never calls downstream', async () => {
@@ -96,12 +118,15 @@ function cleanupFixture() {
   let mode = 'workspace-write'
   let cwd = 'E:\\repo'
   const scheduled = [], held = [], released = []
-  const agent = { id: 'a', session: {} }
+  const agent = { id: 'a', session: {}, status: 'idle' }
   let jobListener
   let jobStatus = 'running'
   let unsubscribed = 0
   const ctx = createCtx({
-    workingDirectory: { ensure: async (owner) => { assert.equal(owner, agent); return cwd } },
+    workingDirectory: {
+      get(session) { assert.equal(session, agent.session); return cwd },
+      ensure() { assert.fail('activity must never validate the directory on disk') }
+    },
     sandboxPolicy: { resolve: ({ session }) => { assert.equal(session, agent.session); return { mode } } },
     jobs: {
       get(id, owner) { assert.match(id, /^bash-/); assert.equal(owner, agent.id); return { status: jobStatus } },
@@ -130,10 +155,10 @@ it('schedules initial directory once, then the explicit execution cwd after comp
   assert.equal(f.scheduled.length, 1)
   const exec = f.exec('c1', { workdir: 'sub' })
   await f.pre(exec, allow)
-  assert.equal(f.held[0], 'E:\\repo\\sub')
+  assert.deepEqual(f.held, ['E:\\repo', 'E:\\repo\\sub'])
   assert.equal(f.scheduled.length, 1)
   await f.post(exec, { value: { kind: 'foreground', exitCode: 0 } }, accept)
-  assert.equal(f.released[0], 'E:\\repo\\sub')
+  assert.deepEqual(f.released, ['E:\\repo', 'E:\\repo\\sub'])
   assert.equal(f.scheduled[1].dir, 'E:\\repo\\sub')
   f.mode = 'read-only'
   assert.equal(f.scheduled[1].opts.allowed(), false)
@@ -231,8 +256,8 @@ it('keeps a hold when the first job snapshot is failed rather than proven stoppe
 })
 
 it('does not unlock another agent pending cleanup when teardown only fails a job record', async () => {
-  const first = { id: 'first', session: {} }
-  const second = { id: 'second', session: {} }
+  const first = { id: 'first', session: {}, status: 'idle' }
+  const second = { id: 'second', session: {}, status: 'idle' }
   let jobListener
   let scheduler
   let now = 0
@@ -240,7 +265,7 @@ it('does not unlock another agent pending cleanup when teardown only fails a job
   const timers = new Map()
   const swept = []
   const ctx = createCtx({
-    workingDirectory: { ensure: async () => 'E:/shared' },
+    workingDirectory: { get: () => 'E:/shared' },
     sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
     jobs: {
       get: () => ({ status: 'running' }),

@@ -46,12 +46,15 @@ describe('execution directories and permission boundary', () => {
     for (const name of ['ops_bash', 'ops-bash', 'bash', 'pwsh', 'ops_pwsh', 'ops-pwsh']) assert.ok(isLocalShell(name))
     assert.equal(isLocalShell('mcp__jumpserver__execute_command'), false)
   })
-  it('resolves an agent directory safely when the service is absent or aborted', async () => {
-    const ctx = { workingDirectory: { ensure: async () => base } }
+  it('reads committed cwd without IO and skips absent or aborted services', async () => {
+    const ctx = { workingDirectory: { get: () => base, ensure() { assert.fail('must not stat cwd') } } }
     assert.equal(await sessionDirectory(ctx, {}), base)
     assert.equal(await sessionDirectory({}, {}), undefined)
     assert.equal(await sessionDirectory(ctx, undefined), undefined)
     assert.equal(await sessionDirectory(ctx, {}, AbortSignal.abort()), undefined)
+    assert.equal(sessionDirectory({ workingDirectory: { ensure() { assert.fail('legacy ensure fallback') } } }, {}), undefined)
+    const agent = { ctx: { workingDirectory: { get: () => 'D:/agent-specific' } } }
+    assert.equal(sessionDirectory(ctx, agent), 'D:\\agent-specific')
   })
 })
 
@@ -61,12 +64,12 @@ describe('resource defaults', () => {
     assert.equal('depth' in cfg.sanitize, false)
     assert.equal('maxEntries' in cfg.sanitize, false)
     assert.equal('skipDirs' in cfg.sanitize, false)
-    assert.equal(cfg.sanitize.delayMs, 1500)
-    assert.equal(cfg.sanitize.throttleMs, 10000)
+    assert.equal(cfg.sanitize.delayMs, 30000)
+    assert.equal(cfg.sanitize.throttleMs, 60000)
     assert.equal(cfg.sanitize.maxDurationMs, 250)
     assert.equal(cfg.sanitize.minAgeMs, 1000)
     assert.ok(resolveConfig({ sanitize: { depth: 100, maxEntries: 1e9 } }).warnings.some((text) => text.includes('不枚举')))
     assert.equal(resolveConfig({ sanitize: { maxPending: 1e9 } }).sanitize.maxPending, 128)
-    assert.equal(resolveConfig({ sanitize: { delayMs: -1 } }).sanitize.delayMs, 100)
+    assert.equal(resolveConfig({ sanitize: { delayMs: -1 } }).sanitize.delayMs, 1000)
   })
 })

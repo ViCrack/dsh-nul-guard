@@ -61,11 +61,12 @@ export function mayClean(ctx, agent, sessionDir, dir) {
   } catch { return false }
 }
 
-export async function sessionDirectory(ctx, agent, signal) {
+/** Read the host's committed cwd from memory. Never validate/stat it on activity. */
+export function sessionDirectory(ctx, agent, signal) {
   if (!agent || signal?.aborted) return undefined
   try {
-    const service = optionalService(ctx, 'workingDirectory')
-    if (!service || typeof service.ensure !== 'function') return undefined
-    return resolveWindowsDirectory(await service.ensure(agent, signal))
+    const service = optionalService(agent.ctx ?? ctx, 'workingDirectory')
+    if (!service || typeof service.get !== 'function') return undefined
+    return resolveWindowsDirectory(service.get(agent.session))
   } catch { return undefined }
 }

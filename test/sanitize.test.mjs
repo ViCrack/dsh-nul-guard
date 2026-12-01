@@ -9,7 +9,6 @@ import { isDeviceName, removeDeviceEntry, scanDeviceNames, sweepDeviceNames, toE
 const win = path.win32
 const ROOT = 'E:\\work'
 const EXTENDED = '\\\\?\\'
-const NUL_NAMES = ['nul', 'nuL', 'nUl', 'nUL', 'Nul', 'NuL', 'NUl', 'NUL']
 const NOW = 1700000000000
 
 function ordinary(value) {
@@ -104,33 +103,56 @@ async function remove(model, entry, extra = {}) {
 const operations = (model, name) => model.calls.filter((call) => call.operation === name)
 const codes = (report) => report.skipped.map((entry) => entry.code)
 
-it('cleans mixed-case bare nul with native Windows I/O only inside a fresh temporary directory', { skip: process.platform !== 'win32' }, async () => {
+it('finds native Windows NuL through one lowercase candidate in a fresh default temporary directory', { skip: process.platform !== 'win32' }, async () => {
   const created = await nativeFs.mkdtemp(win.join(tmpdir(), 'dsh-nul-guard-test-'))
   const root = ordinary(await nativeFs.realpath(created))
   const target = win.join(root, 'NuL')
+  const lower = win.join(root, 'nul')
+  const stats = []
+  const forbidden = () => assert.fail('The cleaner must never enumerate a directory')
+  const fs = {
+    async lstat(filePath, options) {
+      stats.push(ordinary(filePath))
+      return nativeFs.lstat(filePath, options)
+    },
+    realpath: nativeFs.realpath, unlink: nativeFs.unlink,
+    readdir: forbidden, opendir: forbidden
+  }
   const preserved = ['nul.txt', 'con', 'aux'].map((name) => win.join(root, name))
   const child = win.join(root, 'child')
   const nested = win.join(child, 'nul')
   const junction = win.join(root, 'linked')
   try {
     await nativeFs.writeFile(toExtendedPath(target), 'owned test file')
+    assert.equal((await nativeFs.lstat(toExtendedPath(lower), { bigint: true })).ino,
+      (await nativeFs.lstat(toExtendedPath(target), { bigint: true })).ino)
     for (const filePath of preserved) await nativeFs.writeFile(toExtendedPath(filePath), 'preserved')
     await nativeFs.writeFile(win.join(root, 'keep.txt'), 'keep')
     await nativeFs.mkdir(child)
     await nativeFs.writeFile(toExtendedPath(nested), 'nested test file')
     await nativeFs.symlink(child, junction, 'junction')
-    const report = await sweepDeviceNames(root, { minAgeMs: 0, maxDurationMs: 5000 })
+    const report = await sweepDeviceNames(root, { fs, minAgeMs: 0, maxDurationMs: 5000 })
     assert.equal(report.removed.length, 1, JSON.stringify(report))
     assert.equal(report.removed[0].name, 'NuL')
-    assert.equal(report.scanned, 8)
+    assert.equal(report.scanned, 1)
+    assert.equal(report.visited, 1)
+    assert.equal(stats[0], lower)
+    assert.equal(stats.filter((filePath) => filePath === lower).length, 1)
     assert.deepEqual(report.errors, [])
     await assert.rejects(nativeFs.lstat(toExtendedPath(target)), { code: 'ENOENT' })
     assert.equal(await nativeFs.readFile(win.join(root, 'keep.txt'), 'utf8'), 'keep')
     for (const filePath of preserved) assert.equal(await nativeFs.readFile(toExtendedPath(filePath), 'utf8'), 'preserved')
     assert.equal(await nativeFs.readFile(toExtendedPath(nested), 'utf8'), 'nested test file')
-    const linkedRoot = await scanDeviceNames(junction, { minAgeMs: 0, maxDurationMs: 5000 })
+    const linkedRoot = await scanDeviceNames(junction, { fs, minAgeMs: 0, maxDurationMs: 5000 })
     assert.equal(linkedRoot.found.length, 0)
     assert.ok(codes(linkedRoot).includes('REPARSE_POINT'))
+    assert.equal((await nativeFs.lstat(junction)).isSymbolicLink(), true)
+    stats.length = 0
+    const absent = await sweepDeviceNames(root, { fs, minAgeMs: 0, maxDurationMs: 5000 })
+    assert.deepEqual(stats, [lower])
+    assert.equal(absent.scanned, 1)
+    assert.deepEqual(absent.removed, [])
+    assert.deepEqual(absent.errors, [])
   } finally {
     // Every cleanup path derives only from this test's successful mkdtemp.
     for (const filePath of [target, nested, ...preserved]) {
@@ -175,8 +197,8 @@ describe('scanDeviceNames targeted probes', () => {
     assert.ok(pending instanceof Promise)
     const report = await pending
     assert.deepEqual(report.found.map((entry) => entry.name), ['nul'])
-    assert.equal(report.scanned, 8)
-    assert.equal(report.visited, 8)
+    assert.equal(report.scanned, 1)
+    assert.equal(report.visited, 1)
     assert.equal(report.truncated, false)
     assert.equal(report.aborted, false)
     assert.deepEqual(report.errors, [])
@@ -186,45 +208,70 @@ describe('scanDeviceNames targeted probes', () => {
       || (call.path === 'E:\\' && ['lstat', 'realpath'].includes(call.operation))))
     assert.ok(operations(model, 'lstat').every((call) => call.options.bigint === true))
     assert.ok(model.calls.every((call) => call.path === 'E:\\' || call.path === ROOT
-      || (win.dirname(call.path) === ROOT && NUL_NAMES.includes(win.basename(call.path)))))
+      || call.path === ROOT + '\\nul'))
     assert.doesNotThrow(() => JSON.stringify(report))
     assert.ok(Object.isFrozen(report.found[0].expected))
   })
 
-  it('costs exactly eight asynchronous lstat probes with no nul, independent of directory size', async () => {
-    for (const count of [0, 20000]) {
-      const model = fakeFs({ [ROOT]: Array.from({ length: count }, (_, index) => `safe-${index}.txt`) })
-      const report = await scanDeviceNames(ROOT, options(model))
-      assert.equal(report.scanned, 8)
-      assert.deepEqual(report.found, [])
-      assert.deepEqual(report.errors, [])
-      assert.equal(report.truncated, false)
-      assert.deepEqual(model.calls.map((call) => [call.operation, call.path]), NUL_NAMES.map((name) => ['lstat', ROOT + '\\' + name]))
+  it('costs exactly one asynchronous lstat with no nul, independent of directory size', async () => {
+    for (const fn of [scanDeviceNames, sweepDeviceNames]) {
+      for (const count of [0, 20000]) {
+        const model = fakeFs({ [ROOT]: Array.from({ length: count }, (_, index) => `safe-${index}.txt`) })
+        const report = await fn(ROOT, options(model))
+        assert.equal(report.scanned, 1)
+        assert.equal(report.visited, 1)
+        assert.deepEqual(report.found, [])
+        assert.deepEqual(report.errors, [])
+        assert.equal(report.truncated, false)
+        assert.deepEqual(model.calls.map((call) => [call.operation, call.path]), [['lstat', ROOT + '\\nul']])
+      }
     }
   })
 
-  it('handles all eight case-sensitive spellings as distinct files', async () => {
-    const model = fakeFs({ [ROOT]: NUL_NAMES })
+  it('leaves uppercase-only nul in a case-sensitive directory without enumerating or recursing', async () => {
+    const model = fakeFs({
+      [ROOT]: ['NUL', 'nul.txt', 'con', { name: 'child', kind: 'directory' }],
+      [ROOT + '\\child']: ['nul']
+    }, { caseInsensitive: false })
     const report = await sweepDeviceNames(ROOT, options(model))
-    assert.deepEqual(report.removed.map((entry) => entry.name), NUL_NAMES)
-    assert.equal(report.found.length, 8)
-    assert.equal(report.scanned, 8)
-    assert.equal(operations(model, 'unlink').length, 8)
+    assert.deepEqual(report.found, [])
+    assert.deepEqual(report.removed, [])
+    assert.deepEqual(report.skipped, [])
+    assert.deepEqual(report.errors, [])
+    assert.equal(report.scanned, 1)
+    assert.equal(report.visited, 1)
+    assert.deepEqual(model.calls.map((call) => [call.operation, call.path]), [['lstat', ROOT + '\\nul']])
+    for (const name of ['NUL', 'nul.txt', 'con', 'child', 'child\\nul']) assert.ok(model.nodes.has(ROOT + '\\' + name))
   })
 
-  it('deduplicates case-insensitive aliases by strong identity and preserves real basename casing', async () => {
+  it('only removes lowercase nul when distinct case-sensitive spellings coexist', async () => {
+    const model = fakeFs({ [ROOT]: ['nul', 'NuL', 'NUL'] }, { caseInsensitive: false })
+    const report = await sweepDeviceNames(ROOT, options(model))
+    assert.deepEqual(report.removed, [{ path: ROOT + '\\nul', name: 'nul' }])
+    assert.equal(report.found.length, 1)
+    assert.equal(report.scanned, 1)
+    assert.equal(operations(model, 'unlink').length, 1)
+    for (const name of ['NuL', 'NUL']) assert.ok(model.nodes.has(ROOT + '\\' + name))
+    assert.ok(model.calls.every((call) => !['NuL', 'NUL'].includes(win.basename(call.path))))
+  })
+
+  it('uses default case-insensitive lookup and preserves the verified real basename casing', async () => {
     const model = fakeFs({ [ROOT]: ['NuL'] }, { caseInsensitive: true })
     const report = await sweepDeviceNames(ROOT, options(model))
     assert.deepEqual(report.removed, [{ path: ROOT + '\\NuL', name: 'NuL' }])
     assert.equal(report.found.length, 1)
-    assert.equal(report.scanned, 8)
+    assert.equal(report.scanned, 1)
+    assert.equal(model.calls[0].path, ROOT + '\\nul')
+    assert.equal(operations(model, 'lstat').filter((call) => call.path === ROOT + '\\nul').length, 1)
     assert.equal(operations(model, 'unlink').length, 1)
   })
 
   it('never accepts a case alias with a different identity or a differently cased parent', async () => {
     const model = fakeFs({ [ROOT]: [{ name: 'nul', realpath: ROOT + '\\NUL' }, 'NUL'] })
     const report = await scanDeviceNames(ROOT, options(model))
-    assert.deepEqual(report.found.map((entry) => entry.name), ['NUL'])
+    assert.deepEqual(report.found, [])
+    assert.equal(report.scanned, 1)
+    assert.equal(operations(model, 'unlink').length, 0)
     assert.ok(codes(report).includes('FILE_CHANGED'))
     const redirected = fakeFs({ [ROOT]: [{ name: 'nul', realpath: 'E:\\WORK\\nul' }] })
     const rejected = await scanDeviceNames(ROOT, options(redirected))
@@ -252,9 +299,11 @@ describe('scanDeviceNames targeted probes', () => {
     ]
     for (const [spec, code] of cases) {
       const model = fakeFs({ [ROOT]: [{ name: 'nul', ...spec }] })
-      const report = await scanDeviceNames(ROOT, options(model))
+      const report = await sweepDeviceNames(ROOT, options(model))
       assert.deepEqual(report.found, [], code)
       assert.ok(codes(report).includes(code), JSON.stringify(report))
+      assert.equal(report.scanned, 1)
+      assert.equal(model.nodes.has(ROOT + '\\nul'), true)
       assert.equal(operations(model, 'unlink').length, 0)
     }
   })
@@ -523,18 +572,35 @@ describe('removeDeviceEntry', () => {
 })
 
 describe('sweepDeviceNames reports and shared budget', () => {
-  it('aggregates removed, failed, skipped, errors and probe counts', async () => {
-    const model = fakeFs({ [ROOT]: ['nul', 'NUL', 'nul.txt', 'aux', { name: 'NuL', kind: 'directory' }] })
-    model.hooks.unlink = ({ path: filePath }) => { if (filePath.endsWith('NUL')) throw failure('EPERM') }
+  it('reports removal, failure and safety skips with a single candidate count', async () => {
+    const model = fakeFs({ [ROOT]: ['nul', 'NUL', 'nul.txt', 'con', 'aux', { name: 'NuL', kind: 'directory' }] })
     const report = await sweepDeviceNames(ROOT, options(model))
     assert.deepEqual(report.removed, [{ path: ROOT + '\\nul', name: 'nul' }])
-    assert.equal(report.failed[0].name, 'NUL')
-    assert.equal(report.failed[0].code, 'EPERM')
-    assert.equal(report.errors[0].operation, 'unlink')
-    assert.ok(codes(report).includes('NOT_REGULAR_FILE'))
-    assert.equal(report.scanned, 8)
+    assert.deepEqual(report.failed, [])
+    assert.deepEqual(report.errors, [])
+    assert.deepEqual(report.skipped, [])
+    assert.equal(report.scanned, 1)
     assert.equal(report.truncated, false)
     assert.equal(report.aborted, false)
+    for (const name of ['NUL', 'nul.txt', 'con', 'aux', 'NuL']) assert.ok(model.nodes.has(ROOT + '\\' + name))
+
+    const denied = fakeFs()
+    denied.hooks.unlink = () => { throw failure('EPERM') }
+    const failed = await sweepDeviceNames(ROOT, options(denied))
+    assert.deepEqual(failed.removed, [])
+    assert.equal(failed.failed[0].name, 'nul')
+    assert.equal(failed.failed[0].code, 'EPERM')
+    assert.equal(failed.errors[0].operation, 'unlink')
+    assert.equal(failed.scanned, 1)
+    assert.ok(denied.nodes.has(ROOT + '\\nul'))
+
+    const directory = fakeFs({ [ROOT]: [{ name: 'nul', kind: 'directory' }] })
+    const skipped = await sweepDeviceNames(ROOT, options(directory))
+    assert.deepEqual(skipped.removed, [])
+    assert.deepEqual(skipped.failed, [])
+    assert.deepEqual(codes(skipped), ['NOT_REGULAR_FILE'])
+    assert.equal(skipped.scanned, 1)
+    assert.ok(directory.nodes.has(ROOT + '\\nul'))
   })
 
   it('shares the duration budget between probing and deletion', async () => {
@@ -552,7 +618,7 @@ describe('sweepDeviceNames reports and shared budget', () => {
     assert.equal(operations(model, 'unlink').length, 0)
   })
 
-  it('counts an issued unlink accurately when abort occurs and stops further deletion', async () => {
+  it('counts an issued unlink accurately when abort occurs without probing other case spellings', async () => {
     for (const names of [['nul'], ['nul', 'NUL']]) {
       const model = fakeFs({ [ROOT]: names })
       const controller = new AbortController()
