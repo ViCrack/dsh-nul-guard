@@ -84,10 +84,12 @@ Install from a GitHub checkout or a local directory. **This package is not publi
 git clone https://github.com/ViCrack/dsh-nul-guard.git
 cd dsh-nul-guard
 # Replace this absolute path with the location of your checkout
-dsh plugin --profile desktop add file:E:/MyProject/dsh-nul-guard
+dsh plugin --profile desktop add link:E:/MyProject/dsh-nul-guard
 ```
 
-The installer registers the dependency and bundle. **Restart DSH** to replace a plugin already loaded into the host; refreshing a browser page does not reload host plugins. Replace `desktop` if you use a different profile.
+The installer registers the dependency and bundle. `link:` uses this checkout directly, so keep the directory and run `git pull` there to update it. In our local pnpm 11.28.5 test, reinstalling a `file:` directory could retain an old copy; the `link:` installation above was verified to load the current source.
+
+**Restart DSH** to replace a plugin already loaded into the host; refreshing a browser page does not reload host plugins. Replace `desktop` if you use a different profile.
 
 ## Configure
 

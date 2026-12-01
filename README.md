@@ -84,10 +84,12 @@ Node 标准 API 没有“核对 inode 并原子删除”的接口，也不能完
 git clone https://github.com/ViCrack/dsh-nul-guard.git
 cd dsh-nul-guard
 # 安装本地目录，按自己的位置替换绝对路径
-dsh plugin --profile desktop add file:E:/MyProject/dsh-nul-guard
+dsh plugin --profile desktop add link:E:/MyProject/dsh-nul-guard
 ```
 
-安装器会登记依赖和 bundle。**重启 DSH** 才能让已经加载的旧版本更新；客户端页面刷新不等于宿主插件重载。其他 profile 请替换 `desktop`。
+安装器会登记依赖和 bundle。`link:` 直接引用这个源码目录，请保留它；更新时在目录里运行 `git pull`。本机 pnpm 11.28.5 实测中，重复安装 `file:` 目录可能保留旧副本，因此这里使用已验证的 `link:` 安装方式。
+
+**重启 DSH** 才能让已经加载的旧版本更新；客户端页面刷新不等于宿主插件重载。其他 profile 请替换 `desktop`。
 
 ## 配置
 
