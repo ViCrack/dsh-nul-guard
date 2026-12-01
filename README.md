@@ -1,5 +1,7 @@
 # dsh-nul-guard
 
+[![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 > 专治 Windows 上那个**删不掉的 `nul`**：在 DSH 里拦住会生成它的写法，一旦落盘再自动清掉。
 
 `nul` 只是代表。`con`、`aux`、`prn`、`com1..com9`、`lpt1..lpt9`（含 `nul.txt` 这种带扩展名的形式）是同一类东西：Win32 的保留设备名。本插件对它们一视同仁。
