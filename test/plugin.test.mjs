@@ -24,7 +24,7 @@ const enter = async () => ({ kind: 'enter', messages: [] })
 
 it('exports plugin identity, mounts Windows cleanup, and supports disabling each half', () => {
   assert.equal(name, 'dsh-nul-guard')
-  assert.equal(version, '0.3.0')
+  assert.equal(version, '0.3.1')
   const ctx = createCtx()
   apply(ctx, {}, { platform: 'win32' })
   for (const key of ['tools/pre-execute', 'tools/post-execute', 'agent/pre-step']) assert.equal(typeof ctx.handlers.get(key), 'function')
@@ -114,7 +114,7 @@ it('reports config errors and extracts only nonempty command fields', () => {
   for (const exec of [undefined, { name: 'bash', arguments: null }, { name: 'bash', arguments: { command: ' ' } }, { name: 'read', arguments: { command: 'ls' } }]) assert.equal(commandOf(exec, cfg), undefined)
 })
 
-function cleanupFixture() {
+function cleanupFixture(admit = () => true) {
   let mode = 'workspace-write'
   let cwd = 'E:\\repo'
   const scheduled = [], held = [], released = []
@@ -135,7 +135,7 @@ function cleanupFixture() {
   })
   let disposed = false
   apply(ctx, {}, { platform: 'win32', schedulerFactory: () => ({
-    schedule(dir, opts) { scheduled.push({ dir, opts }) },
+    schedule(dir, opts) { scheduled.push({ dir, opts }); return admit() },
     hold(dir) { held.push(dir); return () => released.push(dir) },
     dispose() { disposed = true }
   }) })
@@ -164,6 +164,16 @@ it('schedules initial directory once, then the explicit execution cwd after comp
   assert.equal(f.scheduled[1].opts.allowed(), false)
 })
 
+it('retries initial directory admission on the next step when the queue was full', async () => {
+  let attempts = 0
+  const f = cleanupFixture(() => ++attempts > 1)
+  await f.step({ agent: f.agent }, enter)
+  await f.step({ agent: f.agent }, enter)
+  await f.step({ agent: f.agent }, enter)
+  assert.equal(attempts, 2)
+  assert.equal(f.scheduled[0].opts.owner, f.agent)
+})
+
 it('uses explicit cwd outside the project only under an existing host grant', async () => {
   const f = cleanupFixture()
   const outside = f.exec('outside', { cwd: 'D:/build output', sandbox_permissions: 'danger-full-access' })
@@ -178,6 +188,25 @@ it('uses explicit cwd outside the project only under an existing host grant', as
   f.cwd = 'C:/later-session'
   await f.post(relative, { value: { kind: 'foreground' } }, accept)
   assert.equal(f.scheduled[1].dir, 'E:\\repo\\child')
+})
+
+it('rechecks the current workspace before delayed cleanup without widening the captured boundary', async () => {
+  const f = cleanupFixture()
+  const exec = f.exec('delayed', { workdir: 'sub' })
+  await f.pre(exec, allow)
+  await f.post(exec, { value: { kind: 'foreground' } }, accept)
+  const { allowed } = f.scheduled[0].opts
+  assert.equal(allowed(), true)
+  f.cwd = 'D:/another-project'
+  assert.equal(allowed(), false)
+  f.cwd = 'E:/repo/sub'
+  assert.equal(allowed(), true)
+  f.cwd = 'E:/repo/sub/narrower'
+  assert.equal(allowed(), false)
+  f.mode = 'danger-full-access'
+  assert.equal(allowed(), true)
+  f.cwd = undefined
+  assert.equal(allowed(), false)
 })
 
 it('does not schedule rejected steps, then follows the session cwd when it changes', async () => {

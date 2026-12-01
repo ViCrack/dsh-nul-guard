@@ -182,6 +182,53 @@ it('keeps the workspace busy while a background job lives after the AI turn', as
   } finally { f.dispose() }
 })
 
+it('still cleans a shared directory when the later requesting agent is closed', async () => {
+  const first = agent('first'), second = agent('second')
+  const f = fixture()
+  try {
+    await f.command(first)
+    await f.command(second)
+    f.handlers.get('agent/disposed')({ agent: second })
+    await f.advance(30000)
+    assert.deepEqual(f.sweeps, ['E:\\repo'])
+  } finally { f.dispose() }
+})
+
+it('treats an ordinary foreground nonzero exit as finished despite unknown side effects', async () => {
+  const owner = agent('owner')
+  const f = fixture()
+  try {
+    f.status(owner, 'running')
+    await f.command(owner, {}, {
+      kind: 'foreground', status: 'failed', exitCode: 1, signal: null, aborted: false, timedOut: false,
+      failure: { code: 'EXIT_CODE', effectState: 'unknown' }
+    })
+    f.status(owner, 'idle')
+    assert.equal(f.scheduler.stats().held, 0)
+    await f.advance(30000)
+    assert.deepEqual(f.sweeps, ['E:\\repo'])
+  } finally { f.dispose() }
+})
+
+it('keeps holds when a foreground failure has no reliable normal-exit evidence', async () => {
+  const base = { kind: 'foreground', exitCode: 1, signal: null, aborted: false, timedOut: false,
+    failure: { code: 'EXIT_CODE', effectState: 'unknown' } }
+  for (const changes of [
+    { exitCode: null }, { exitCode: 1.5 }, { signal: 'SIGTERM' }, { aborted: true }, { timedOut: true },
+    { error: 'runner outcome unavailable' }, { permission: {} }, { restriction: {} },
+    { failure: { code: 'COMMAND_FAILED', effectState: 'unknown' } }
+  ]) {
+    const owner = agent('owner')
+    const f = fixture()
+    try {
+      await f.command(owner, {}, { ...base, ...changes })
+      await f.advance(60000)
+      assert.deepEqual(f.sweeps, [], JSON.stringify(changes))
+      assert.equal(f.scheduler.stats().held, 1)
+    } finally { f.dispose() }
+  }
+})
+
 it('reads the changed committed cwd and holds both old and new directories until idle', async () => {
   const owner = agent('owner')
   const f = fixture()

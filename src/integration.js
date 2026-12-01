@@ -7,6 +7,13 @@ import { commandDirectory, isLocalShell, mayClean, optionalService, resolveWindo
 const STOPPED = new Set(['completed', 'killed'])
 const STARTUP_PAUSE = Symbol('unobserved-in-flight-cwd')
 
+// EXIT_CODE means the process exited normally; opaque side effects do not
+// mean it is still running. Keep unknown runner/timeout/cancellation outcomes held.
+const exitedForeground = (value) => value?.kind === 'foreground' && value.failure?.code === 'EXIT_CODE'
+  && Number.isSafeInteger(value.exitCode) && value.signal == null
+  && value.error === undefined && value.permission === undefined && value.restriction === undefined
+  && value.timedOut !== true && value.aborted !== true && value.cancelled !== true
+
 /** Adapter for host lifecycle; injectable scheduler keeps tests off the real disk. */
 export function mountCleanup(ctx, cfg, logger, dependencies = {}) {
   let disposed = false
@@ -83,11 +90,19 @@ export function mountCleanup(ctx, cfg, logger, dependencies = {}) {
   }
 
   function enqueue(record) {
-    if (!live(record.agent)) return
-    scheduler.schedule(record.dir, {
+    if (!live(record.agent)) return false
+    return scheduler.schedule(record.dir, {
+      owner: record.agent,
       signal: record.signal,
       workspaces: [record.workspace, record.sessionDir],
-      allowed: () => live(record.agent) && record.agent.status === 'idle' && !turns.has(record.agent) && mayClean(ctx, record.agent, record.sessionDir, record.dir)
+      allowed: () => {
+        if (!live(record.agent) || record.agent.status !== 'idle' || turns.has(record.agent)) return false
+        const currentDir = sessionDirectory(ctx, record.agent)
+        // A queued target keeps its captured boundary and must still be inside
+        // the current workspace when cleanup eventually runs. Both are memory reads.
+        return Boolean(currentDir) && mayClean(ctx, record.agent, record.sessionDir, record.dir)
+          && mayClean(ctx, record.agent, currentDir, record.dir)
+      }
     })
   }
 
@@ -155,10 +170,7 @@ export function mountCleanup(ctx, cfg, logger, dependencies = {}) {
     const record = capture(step?.agent, step?.signal, {})
     if (!record || !mayClean(ctx, record.agent, record.sessionDir, record.dir)) return decision
     const key = record.dir.toLowerCase()
-    if (visited.get(record.agent) !== key) {
-      visited.set(record.agent, key)
-      enqueue(record)
-    }
+    if (visited.get(record.agent) !== key && enqueue(record)) visited.set(record.agent, key)
     return decision
   })
 
@@ -178,7 +190,8 @@ export function mountCleanup(ctx, cfg, logger, dependencies = {}) {
       record.release = holdCommand(record)
     }
     trackRecord(record)
-    if (value?.kind === 'background' || value?.kind === 'promoted' || exec.arguments?.run_in_background && value?.kind !== 'foreground' || value?.failure?.effectState === 'unknown') {
+    const unknownExecution = value?.failure?.effectState === 'unknown' && !exitedForeground(value)
+    if (value?.kind === 'background' || value?.kind === 'promoted' || exec.arguments?.run_in_background && value?.kind !== 'foreground' || unknownExecution) {
       const jobId = value?.jobId ?? value?.job_id
       if (typeof jobId === 'string') {
         jobs.set(jobId, record)

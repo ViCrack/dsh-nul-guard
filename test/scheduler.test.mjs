@@ -130,6 +130,75 @@ it('rechecks authorization and abort signals at execution time', async () => {
   f.scheduler.dispose()
 })
 
+it('retains another owner when the last shared-directory request closes or aborts', async () => {
+  for (const cancel of ['closed', 'aborted']) {
+    const f = fixture()
+    const controller = new AbortController()
+    let live = true
+    f.scheduler.schedule('C:/shared', { owner: 'first', ...granted })
+    f.scheduler.schedule('C:/shared', { owner: 'second', allowed: () => live, signal: controller.signal })
+    if (cancel === 'closed') live = false
+    else controller.abort()
+    await f.advance(10)
+    assert.equal(f.calls.length, 1, cancel)
+    assert.equal(f.scheduler.stats().pending, 0)
+    f.scheduler.dispose()
+  }
+})
+
+it('uses the authorized owner path when case-folded queue keys merge', async () => {
+  const f = fixture()
+  f.scheduler.schedule('C:/Project', { owner: 'first', ...granted })
+  f.scheduler.schedule('C:/project', { owner: 'second', allowed: () => false })
+  await f.advance(10)
+  assert.equal(f.calls[0][0], 'C:/Project')
+  f.scheduler.dispose()
+})
+
+it('replaces one owner without retaining its stale grant and bounds distinct owners', async () => {
+  const f = fixture()
+  f.scheduler.schedule('C:/shared', { owner: 'same', ...granted })
+  for (let n = 0; n < 1000; n++) assert.equal(f.scheduler.schedule('C:/shared', { owner: 'same', allowed: () => false }), true)
+  f.scheduler.schedule('C:/shared', { owner: 'two', allowed: () => false })
+  f.scheduler.schedule('C:/shared', { owner: 'three', allowed: () => false })
+  assert.equal(f.scheduler.schedule('C:/shared', { owner: 'four', ...granted }), false)
+  assert.equal(f.scheduler.stats().disposed, false)
+  await f.advance(10)
+  assert.equal(f.calls.length, 0)
+  f.scheduler.dispose()
+})
+
+it('retains a surviving owner when cancellation interrupts an active check', async () => {
+  let captured, finish
+  const f = fixture((_dir, opts) => { captured = opts; return new Promise((resolve) => { finish = resolve }) })
+  const controller = new AbortController()
+  f.scheduler.schedule('C:/shared', { owner: 'first', ...granted, signal: controller.signal })
+  f.scheduler.schedule('C:/shared', { owner: 'second', ...granted })
+  await f.advance(10)
+  controller.abort()
+  assert.equal(captured.signal.aborted, true)
+  assert.equal(captured.authorize(), false)
+  finish({})
+  await drain()
+  await f.advance(50)
+  assert.equal(f.calls.length, 2)
+  assert.equal(captured.authorize(), true)
+  finish({})
+  await drain()
+  f.scheduler.dispose()
+})
+
+it('does not charge a cooldown for a request that never reached the filesystem', async () => {
+  const f = fixture()
+  f.scheduler.schedule('C:/shared', { allowed: () => false })
+  await f.advance(10)
+  assert.equal(f.calls.length, 0)
+  f.scheduler.schedule('C:/shared', granted)
+  await f.advance(10)
+  assert.equal(f.calls.length, 1)
+  f.scheduler.dispose()
+})
+
 it('caps pending jobs and history, and releases timers on dispose', async () => {
   const f = fixture()
   for (let n = 0; n < 100; n++) f.scheduler.schedule(`C:/repo${n}`, granted)

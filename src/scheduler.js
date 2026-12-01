@@ -13,6 +13,11 @@ export function createCleanupScheduler(options, dependencies) {
   let disposed = false
   let dropped = 0
   let paused = 0
+  const defaultOwner = Symbol('unowned-request')
+  const eligible = (source) => {
+    try { return !source.signal?.aborted && source.allowed() === true } catch { return false }
+  }
+  const dueAfterActivity = (key, previous = -Infinity) => Math.max(previous, now() + options.delayMs, (lastRun.get(key) ?? -Infinity) + options.throttleMs)
   const emit = (result) => { try { report(result) } catch { /* Logging never rejects the background worker. */ } }
 
   const contains = (root, dir) => dir === root || dir.startsWith(root + '\\')
@@ -43,45 +48,71 @@ export function createCleanupScheduler(options, dependencies) {
     const controller = new AbortController()
     active = { item, controller }
     const abort = () => controller.abort()
-    item.signal?.addEventListener('abort', abort, { once: true })
+    let source
+    let checked = false
     try {
-      if (!item.signal?.aborted && !disposed && await item.allowed()) {
-        if (!controller.signal.aborted && !blocked(item)) {
-          const result = await sweep(item.dir, {
-            ...options, signal: controller.signal,
-            authorize: () => !disposed && !controller.signal.aborted && !item.signal?.aborted && !blocked(item) && item.allowed() === true
-          })
-          if (!disposed) emit(result)
-        }
+      source = [...item.sources.values()].find(eligible)
+      source?.signal?.addEventListener('abort', abort, { once: true })
+      if (source && !disposed && !controller.signal.aborted && !blocked(item)) {
+        // Keep the exact path and grant from one owner for this entire check.
+        // Another owner's cancellation must not cancel this owner's request.
+        checked = true
+        const result = await sweep(source.dir, {
+          ...options, signal: controller.signal,
+          authorize: () => !disposed && !controller.signal.aborted && !blocked(item) && eligible(source)
+        })
+        if (!disposed) emit(result)
       }
     } catch (error) {
-      if (!disposed) emit({ root: item.dir, errors: [{ code: 'SWEEP_ERROR', message: String(error) }] })
+      if (!disposed) emit({ root: source?.dir ?? item.dir, errors: [{ code: 'SWEEP_ERROR', message: String(error) }] })
     } finally {
-      item.signal?.removeEventListener('abort', abort)
+      source?.signal?.removeEventListener('abort', abort)
       if (disposed) { active = undefined; return }
-      lastRun.delete(item.key)
-      lastRun.set(item.key, now())
-      while (lastRun.size > options.maxTracked) lastRun.delete(lastRun.keys().next().value)
-      const dirty = pending.get(item.key)
-      if (dirty) dirty.due = Math.max(dirty.due, now() + options.throttleMs)
+      if (checked) {
+        lastRun.delete(item.key)
+        lastRun.set(item.key, now())
+        while (lastRun.size > options.maxTracked) lastRun.delete(lastRun.keys().next().value)
+        const dirty = pending.get(item.key)
+        if (dirty) dirty.due = Math.max(dirty.due, now() + options.throttleMs)
+      }
+      if (source && (controller.signal.aborted || !eligible(source)) && [...item.sources.values()].some(eligible)) retain(item)
       active = undefined
       arm()
     }
   }
 
-  function schedule(dir, { allowed = () => false, signal, workspace = dir, workspaces: scopes = [workspace] } = {}) {
+  function schedule(dir, { owner = defaultOwner, allowed = () => false, signal, workspace = dir, workspaces: scopes = [workspace] } = {}) {
     if (disposed || signal?.aborted) return false
     const key = keyOf(dir)
     const previous = pending.get(key)
     if (!previous && pending.size >= options.maxPending) { dropped += 1; return false }
+    const sources = new Map(previous?.sources)
+    if (!sources.has(owner) && sources.size >= options.maxTracked) { dropped += 1; return false }
+    sources.set(owner, { dir, allowed, signal })
     const workspaces = new Set(previous?.workspaces)
     for (const scope of scopes) workspaces.add(keyOf(scope))
     if (workspaces.size > options.maxTracked) { dropped += 1; dispose(); return false }
-    const due = Math.max(now() + options.delayMs, (lastRun.get(key) ?? -Infinity) + options.throttleMs)
-    // Cleanup is expendable: wait for the LAST activity, even during a long burst.
-    pending.set(key, { key, dir, allowed, signal, workspaces, due: previous ? Math.max(previous.due, due) : due })
+    // Replace this owner's prior request, retaining other owners and every busy scope.
+    pending.set(key, { key, dir, sources, workspaces, due: dueAfterActivity(key, previous?.due) })
     arm()
     return true
+  }
+
+  function retain(item) {
+    if (disposed) return
+    const queued = pending.get(item.key)
+    if (!queued && pending.size >= options.maxPending) { dropped += 1; return }
+    const sources = new Map(queued?.sources)
+    for (const [owner, source] of item.sources) {
+      if (sources.has(owner) || source.signal?.aborted) continue
+      if (sources.size >= options.maxTracked) { dropped += 1; continue }
+      sources.set(owner, source)
+    }
+    if (!sources.size) return
+    const workspaces = new Set([...item.workspaces, ...(queued?.workspaces ?? [])])
+    if (workspaces.size > options.maxTracked) { dropped += 1; dispose(); return }
+    pending.set(item.key, { ...item, sources, workspaces, due: dueAfterActivity(item.key, queued?.due) })
+    arm()
   }
 
   function interrupt() {
@@ -89,13 +120,7 @@ export function createCleanupScheduler(options, dependencies) {
       active.controller.abort()
       // A new turn can interrupt a check with no subsequent command. Retain
       // one dirty item so its next idle window still gets a chance to clean.
-      const item = active.item
-      const queued = pending.get(item.key)
-      schedule(item.dir, {
-        allowed: queued?.allowed ?? item.allowed,
-        signal: queued?.signal ?? item.signal,
-        workspaces: item.workspaces
-      })
+      retain(active.item)
     }
   }
 

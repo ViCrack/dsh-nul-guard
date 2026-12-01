@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.1
+
+- 延迟清理同时复核捕获时和当前会话目录的授权范围，切换目录后不沿用旧权限边界；复核只读内存。
+- 同目录按会话保留有限请求，取消或关闭一个会话不再覆盖其他有效来源；使用实际授权来源的路径，单个来源被中止后可保留其他请求。
+- 只有成功入队才记录首次目录检查；队列满后允许下一步骤重试。未开始文件检查的请求不再消耗节流间隔。
+- 区分“普通前台非零退出”和“执行状态未知”，修复一次普通命令失败后该工作区永久暂停清理的问题。后台未知状态仍保留暂停。
+- 保持单路径查询、30 秒空闲延迟、60 秒检查间隔和有界内存队列；不增加目录枚举、活动期间磁盘查询或周期轮询。
+
+### English
+
+- Recheck both captured and current workspace boundaries before delayed cleanup, using memory only, so directory changes cannot retain stale scope.
+- Keep bounded requests per session for shared directories. Cancelling or closing one session no longer overwrites another valid request; use the selected owner's authorized path and preserve surviving requests after cancellation.
+- Mark an initial directory check only after queue admission, allowing a later step to retry when the queue was full. Requests that never start a filesystem check no longer consume the cooldown.
+- Distinguish an ordinary foreground nonzero exit from an unknown execution outcome, fixing a permanent workspace hold after a normal command failure. Unknown background outcomes still retain their holds.
+- Keep one-path lookup, the 30-second idle delay, 60-second check interval and bounded memory queues, without directory enumeration, activity-time disk queries or periodic polling.
+
 ## 0.3.0
 
 - AI 忙时暂停相关工作区清理，空闲后再检查。跟踪 agent 的 `running` / `idle`，覆盖模型思考、工具执行、目录切换和同一插件 scope 内的跨会话活动；加载或热重载时已有 agent 在运行，则暂停全部清理，等它们空闲后再延迟检查，以覆盖先前显式执行目录未知的情况；正常运行中不重叠的工作区各自协调。
