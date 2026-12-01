@@ -1,8 +1,9 @@
 # Register the guard in a DSH profile.
 #
-# Installing this package with `dsh plugin --profile desktop add link:<path>` registers the bundle; this file
-# is what the package's `dsh.bundle.patch` points at, so installing the package
-# is enough.
+# Install the npm package into the profile used by your host, for example:
+# dsh plugin --profile desktop add dsh-nul-guard --registry=https://registry.npmjs.org/
+# This is the package's `dsh.bundle.patch`; the installer registers the bundle.
+# Enable or restart through the host if the plugin was already loaded.
 - insert:
     - id: dsh-nul-guard
       name: dsh-nul-guard

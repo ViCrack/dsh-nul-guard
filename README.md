@@ -1,8 +1,10 @@
 # DSH NUL Guard
 
+<img src="https://github.com/ViCrack/dsh-nul-guard/raw/refs/heads/main/assets/icon-180.png" width="90" height="90" alt="DSH NUL Guard 图标">
+
 [English](README.en.md) · 简体中文
 
-[![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-nul-guard)](https://www.npmjs.com/package/dsh-nul-guard) [![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **AI 忙时不扫，空闲后单查一次 `nul`。**
 
@@ -17,6 +19,10 @@ DSH NUL Guard 是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-har
 - **仅 Windows 启用。** Linux、macOS 等平台不注册钩子、不拦截命令、不访问清理目录。
 
 支持 `bash`、`ops_bash` / `ops-bash`、`pwsh`、`ops_pwsh` / `ops-pwsh` 等本机 shell 工具。所有内置规则、自定义规则和自动清理都只在 Windows 生效。零运行时依赖，需要 Node.js 22.19.0+、DSH 0.1.0-rc.5+。
+
+![DSH 实机拦截 NUL 输出的提示](https://github.com/ViCrack/dsh-nul-guard/raw/refs/heads/main/assets/screenshot-interception.png)
+
+*用户提供的实机截图节选，仅保留拦截结果和规则 ID；已裁去本机路径、请求 URL 及旧版原因说明。具体措辞随版本变化。*
 
 ## 为什么会有真实的 nul 文件
 
@@ -84,18 +90,34 @@ Node 标准 API 没有“核对 inode 并原子删除”的接口，也不能完
 
 ## 安装
 
-当前从 GitHub 或本地安装，**尚未发布 npm**：
+npm 包名为 [`dsh-nul-guard`](https://www.npmjs.com/package/dsh-nul-guard)。Desktop 用户可在宿主的插件管理页添加该名称；命令行安装时，明确选择实际使用的 profile：
+
+```bash
+# Desktop；如果宿主管理该 profile，请使用宿主的插件安装入口
+dsh plugin --profile desktop add dsh-nul-guard@latest --registry=https://registry.npmjs.org/
+
+# 独立 dsh web 使用 web profile
+dsh plugin --profile web add dsh-nul-guard@latest --registry=https://registry.npmjs.org/
+```
+
+只运行与你的宿主对应的一条。自定义 profile 替换 `desktop` / `web`；装进另一个 profile 不会让当前宿主加载它。包内已经包含可直接运行的 JavaScript，无需安装期构建、API Key 或额外服务。安装器登记依赖和 bundle；按宿主提示启用或重启 DSH，页面刷新不能保证已经加载的后端插件更新。
+
+插件会检查命令参数，且默认允许在宿主已授权的范围内永久删除确认的裸 `nul` 文件；权限和跳过条件见[删除安全边界](#删除安全边界)。插件自身不发起网络请求，不上传命令或文件内容，也不启动额外 shell；常规日志记录规则 ID 和清理结果（包含目标目录路径），拒绝消息包含被拦截的命令。
+
+需要开发或固定本地版本时，可从源码安装：
 
 ```bash
 git clone https://github.com/ViCrack/dsh-nul-guard.git
 cd dsh-nul-guard
-# 安装本地目录，按自己的位置替换绝对路径
+# 按自己的位置替换绝对路径
 dsh plugin --profile desktop add link:E:/MyProject/dsh-nul-guard
 ```
 
-安装器会登记依赖和 bundle。`link:` 直接引用这个源码目录，请保留它；更新时在目录里运行 `git pull`。本机 pnpm 11.28.5 实测中，重复安装 `file:` 目录可能保留旧副本，因此这里使用已验证的 `link:` 安装方式。
+`link:` 直接引用源码目录，请保留它；更新时运行 `git pull` 后重载插件或重启宿主。本机 pnpm 11.28.5 实测中，重复安装 `file:` 目录可能保留旧副本，因此本地开发使用 `link:`。npm 安装不依赖这个本地目录。
 
-**重启 DSH** 才能让已经加载的旧版本更新；客户端页面刷新不等于宿主插件重载。其他 profile 请替换 `desktop`。
+## 插件市场
+
+市场图标和实机截图已随仓库提供，`screenshots.json` 声明展示图片，npm 的 `repository` 指向本仓库。中英文介绍、权限说明和安装条件可供目录采集。各市场收录并不随 npm 发布自动完成；公开规则与投稿文件见[市场收录说明](docs/marketplaces.md)。
 
 ## 配置
 

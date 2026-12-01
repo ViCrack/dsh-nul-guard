@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.2
+
+- 准备首个 npm 公开发行包：补齐匿名贡献者、官方 registry 和公开发布设置，保留准确的仓库、Issues、许可证与检索关键词。
+- 中英文安装说明增加 npm 包名、明确的 Desktop / Web profile 命令、宿主启用或重启提示；源码 `link:` 安装保留给本地开发。
+- 增加市场 PNG 图标、脱敏实机截图与 `screenshots.json`，并按 Awesome 的字段要求准备收录 YAML。
+- 记录常见市场的公开要求、同步关系及仓库满一天条件；不把 npm 发布等同于市场已收录。
+- 无清理或拦截行为变更，保持 Windows-only、单路径查询、空闲延迟和既有安全边界。
+
+### English
+
+- Prepare the first public npm package with anonymous contributor attribution, explicit public access and the official registry, retaining accurate repository, issues, license and search metadata.
+- Add npm installation instructions for the correct Desktop / Web profile in both READMEs, including host enable/restart guidance; retain source links for local development.
+- Include a PNG icon, a cropped real capture and `screenshots.json`, plus an Awesome-compatible YAML entry.
+- Document public directory requirements, catalog sharing and repository-age eligibility without claiming a completed listing.
+- No cleanup or prevention behavior changes: retain Windows-only operation, one-path lookup, idle delay and existing safety boundaries.
+
 ## 0.3.1
 
 - 延迟清理同时复核捕获时和当前会话目录的授权范围，切换目录后不沿用旧权限边界；复核只读内存。

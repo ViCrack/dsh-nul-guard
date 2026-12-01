@@ -1,8 +1,10 @@
 # DSH NUL Guard
 
+<img src="https://github.com/ViCrack/dsh-nul-guard/raw/refs/heads/main/assets/icon-180.png" width="90" height="90" alt="DSH NUL Guard icon">
+
 English · [简体中文](README.md)
 
-[![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/dsh-nul-guard)](https://www.npmjs.com/package/dsh-nul-guard) [![ci](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/ViCrack/dsh-nul-guard/actions/workflows/ci.yml) [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Wait while the AI is busy, then check one `nul` path after the workspace settles.**
 
@@ -15,6 +17,10 @@ DSH NUL Guard is a Windows plugin for [DeepSeek Harness](https://github.com/deep
 - **Run only on Windows.** On Linux, macOS and other platforms, register no hooks, check no commands and perform no cleanup I/O.
 
 Supports local `bash`, `ops_bash` / `ops-bash`, `pwsh`, `ops_pwsh` / `ops-pwsh` and related shell tools. All built-in rules, custom rules and cleanup are Windows-only. Zero runtime dependencies; requires Node.js 22.19.0+ and DSH 0.1.0-rc.5+.
+
+![NUL output blocked in a real DSH session](https://github.com/ViCrack/dsh-nul-guard/raw/refs/heads/main/assets/screenshot-interception.png)
+
+*An excerpt from a user-provided capture, retaining only the denial and rule ID. Local paths, the request URL and an older explanation were cropped out. Exact wording depends on the version.*
 
 ## Why a real nul file appears
 
@@ -84,7 +90,21 @@ Node's standard APIs do not provide an atomic “compare inode and unlink” ope
 
 ## Install
 
-Install from a GitHub checkout or a local directory. **This package is not published to npm.**
+The npm package is [`dsh-nul-guard`](https://www.npmjs.com/package/dsh-nul-guard). Desktop users can add that name through their host's plugin manager. When using the CLI, select the profile your host actually runs:
+
+```bash
+# Desktop; use the host's plugin manager if it manages this profile exclusively
+dsh plugin --profile desktop add dsh-nul-guard@latest --registry=https://registry.npmjs.org/
+
+# A standalone dsh web host uses the web profile
+dsh plugin --profile web add dsh-nul-guard@latest --registry=https://registry.npmjs.org/
+```
+
+Run only the command for your host. Replace `desktop` / `web` for a custom profile; installing into a different profile will not activate the plugin in the current host. The package ships runnable JavaScript and needs no install-time build, API key or extra service. The installer registers the dependency and bundle. Follow the host's enable/restart prompt; a page refresh alone does not guarantee that an already loaded backend plugin is updated.
+
+The plugin inspects command arguments and, by default, permanently removes verified bare `nul` files within the host's granted scope. See [deletion boundaries](#deletion-boundaries) for permissions and skip conditions. The plugin itself makes no network requests, uploads no commands or file contents, and starts no extra shell. Routine logs record rule IDs and cleanup results, including the target directory path; denial messages include the blocked command.
+
+For development or a local checkout:
 
 ```bash
 git clone https://github.com/ViCrack/dsh-nul-guard.git
@@ -93,9 +113,11 @@ cd dsh-nul-guard
 dsh plugin --profile desktop add link:E:/MyProject/dsh-nul-guard
 ```
 
-The installer registers the dependency and bundle. `link:` uses this checkout directly, so keep the directory and run `git pull` there to update it. In our local pnpm 11.28.5 test, reinstalling a `file:` directory could retain an old copy; the `link:` installation above was verified to load the current source.
+`link:` uses the checkout directly, so keep that directory. Update with `git pull`, then reload the plugin or restart the host. In our local pnpm 11.28.5 test, reinstalling a `file:` directory could retain an old copy, so local development uses `link:`. An npm installation does not depend on this local directory.
 
-**Restart DSH** to replace a plugin already loaded into the host; refreshing a browser page does not reload host plugins. Replace `desktop` if you use a different profile.
+## Plugin directories
+
+The repository includes a storefront icon and a real capture, with display images declared in `screenshots.json`. The npm `repository` field points back here. Bilingual descriptions, permissions and prerequisites are available to catalog collectors. Publishing to npm does not itself complete market listing; see [market requirements and submission material](docs/marketplaces.md).
 
 ## Configure
 
