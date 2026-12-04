@@ -53,6 +53,16 @@ curl.exe -s https://example.com | Out-Null
 
 If you need to keep the status code from `curl -w`, do not discard all stdout. Write the response body to a regular temporary file and read the status code separately. Regular file output, Bash `> /dev/null`, and PowerShell `> $null` / `Out-Null` are allowed. A rule match blocks execution; the plugin does not silently rewrite commands or run replacements.
 
+## Optional: use Windows native curl in Bash
+
+If `curl` resolves to Cygwin or an old wrapper, a restricted process may fail with `couldn't create signal pipe, Win32 error 5`. From 0.4.0, set `nativeCurl.enabled: true` in this plugin's configuration.
+
+The plugin sets `BASH_ENV` in the **DSH process environment**, making ordinary `curl` and `curl.exe` calls in subsequent non-interactive Bash / niubash shells use `%SystemRoot%/System32/curl.exe`. Both `command` and `script_path` entries are covered; arguments, output and exit codes pass through unchanged. Disabled by default; no changes to Windows user/system environment, PATH, Git or dsh-ops caches.
+
+An existing `BASH_ENV` must be a readable absolute file path and runs first. Paths containing `$` or backticks are rejected with a warning. Disposal restores environment values still owned by this plugin. This affects the whole DSH process and subsequent descendants, not already running shells.
+
+These are Bash functions: `command curl`, `env curl`, explicit paths, PowerShell calls and programs spawning curl directly are not covered. NUL output checks remain active. dsh-ops 0.5.7 has no `curlPath` setting; do not put `BASH_ENV` in DSH's automatically loaded `.env` files. See the [initialization guide](docs/usage.en.md#native-curl-initialization).
+
 ## Directories and cleanup behavior
 
 - **Tools**: defaults cover `bash`, `ops_bash` / `ops-bash`, `pwsh`, `ops_pwsh` / `ops-pwsh`, `powershell`, `shell` and `exec`. Remote MCP calls do not trigger local cleanup.
@@ -72,6 +82,8 @@ id: dsh-nul-guard
 name: dsh-nul-guard
 config:
   disabledRules: []
+  nativeCurl:
+    enabled: false  # Optional: Windows System32 curl for Bash
   sanitize:
     enabled: true
     delayMs: 30000

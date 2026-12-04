@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- 新增默认关闭的 `nativeCurl.enabled`，通过 DSH 进程的 `BASH_ENV` 让后续非交互 Bash 中的 `curl` / `curl.exe` 使用 Windows System32 版本，避免命中 Cygwin 或旧包装器。
+- 保留已有初始化脚本、参数、输出和退出码；支持重复加载与卸载恢复，不改 PATH、注册表或 dsh-ops 缓存，NUL 防护保持原有行为。
+- 增加环境生命周期、失败恢复及真实 Bash 的命令/脚本入口测试，说明作用范围与显式绕过函数的限制。
+
+### English
+
+- Add opt-in `nativeCurl.enabled`: use process-local `BASH_ENV` so subsequent non-interactive Bash calls to `curl` / `curl.exe` use Windows System32 instead of Cygwin or stale wrappers.
+- Chain an existing initializer, preserve arguments, streams and exit codes, and restore owned environment values on disposal. No PATH, registry or dsh-ops cache changes; existing NUL protection remains active.
+- Cover environment ownership, failure recovery, and real Bash command/script entries with tests; document scope and calls that bypass shell functions.
+
 ## 0.3.4
 
 - 补齐中英文首页的命令示例、平台与工具范围、工作目录选择、清理时机和常用配置，让用户和 AI 只读 README 也能正确使用。

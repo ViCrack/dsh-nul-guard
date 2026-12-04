@@ -10,6 +10,8 @@
       # config:
       #   disabledRules: ['raw-device-overwrite']
       #   shellToolPattern: '^(?:bash|ops[-_]bash|pwsh|ops[-_]pwsh|execute_command)$'
+      #   nativeCurl:
+      #     enabled: true  # opt in to System32 curl for subsequent Bash shells
       #   sanitize:
       #     delayMs: 30000  # wait after workspace idle; no polling or enumeration
       #     log: true

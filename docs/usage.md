@@ -108,6 +108,8 @@ config:
   commandKeys: ['command', 'script', 'cmd', 'commandLine']
   disabledRules: []
   customRules: []
+  nativeCurl:
+    enabled: false
   sanitize:
     enabled: true
     delayMs: 30000
@@ -120,6 +122,25 @@ config:
 ```
 
 旧版 `depth` / `maxEntries` / `skipDirs` 已不适用，传入时忽略并提示；现在不遍历任何目录条目。`shellToolPattern` 可以扩大**拦截**范围，但不会让远程 MCP 工具触发本机清理。
+
+## 原生 curl 初始化
+
+DSH 的非交互 Bash 可以通过 `BASH_ENV` 加载公共初始化脚本。`nativeCurl.enabled: true` 会让插件在当前 DSH 进程中设置它，脚本随包提供于 `src/native-curl.sh`；无需修改系统 PATH、用户注册表、dsh-ops 的运行缓存或每次提醒模型使用绝对路径。已有插件条目的配置可写为：
+
+```yaml
+- id: dsh-nul-guard
+  config:
+    nativeCurl:
+      enabled: true
+```
+
+修改后通过宿主重载插件，或重启 DSH。随后在 `ops_bash` 中运行 `type curl curl.exe` 和 `curl --version`：前者应显示两个函数，后者应是 Windows 原生版本。`script_path` 启动的脚本同样适用。插件只改变后续 shell 的初始化，已经运行的 shell 不会更新。
+
+此设置影响同一 DSH 进程及其后续子进程，不限于当前会话。默认关闭；卸载或关闭选项时，插件恢复自己仍持有的环境值。若原来存在 `BASH_ENV`，它必须是可读的绝对文件路径，且会先执行；含 `$`、反引号的启动表达式会被拒绝并记录警告，以免改变原有含义。初始化失败不会关闭原有 NUL 防护。
+
+两个函数仅转发参数、标准输出、标准错误和退出码，不会重写下载目标或忽略失败。`command curl`、`env curl`、显式路径、PowerShell 以及程序直接启动的 curl 不经过这些函数，仍由各自的命令解析方式决定。
+
+本机核对的 dsh-ops 0.5.7 没有 `curlPath` 或任意环境初始化配置；`bashPath` 是选择 shell，并不选择 curl。也不要把 `BASH_ENV` 放进 DSH 自动读取的项目或 home `.env`，产品加载器会拒绝此类启动变量。若不使用插件，可由 DSH 专用启动器传入可信的 `BASH_ENV` 脚本；不建议为了 DSH 设置整个 Windows 用户环境。
 
 ## 验证与开发
 

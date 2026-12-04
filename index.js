@@ -2,9 +2,10 @@
 import { describeHit, evaluateCommand } from './src/rules.js'
 import { resolveConfig } from './src/config.js'
 import { mountCleanup } from './src/integration.js'
+import { installNativeCurl } from './src/native-curl.js'
 
 export const name = 'dsh-nul-guard'
-export const version = '0.3.4'
+export const version = '0.4.0'
 
 function pickLogger(ctx) {
   try {
@@ -35,6 +36,17 @@ export function apply(ctx, config, dependencies = {}) {
   const logger = pickLogger(ctx)
   for (const warning of cfg.warnings) logger.warn(warning)
   if (!cfg.enabled) return
+  if (cfg.nativeCurl.enabled) {
+    try {
+      ctx.effect(() => {
+        const lease = (dependencies.nativeCurlInstaller ?? installNativeCurl)({ platform })
+        logger.info(`已启用 Bash 原生 curl：${lease.curlPath}`)
+        return () => lease.dispose()
+      })
+    } catch (error) {
+      logger.warn(`Bash 原生 curl 初始化未启用：${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   let cleaner
   if (cfg.sanitize.enabled) {
     if (typeof ctx.inject === 'function') {

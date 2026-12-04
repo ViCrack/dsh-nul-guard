@@ -110,6 +110,8 @@ config:
   commandKeys: ['command', 'script', 'cmd', 'commandLine']
   disabledRules: []
   customRules: []
+  nativeCurl:
+    enabled: false
   sanitize:
     enabled: true
     delayMs: 30000
@@ -122,6 +124,25 @@ config:
 ```
 
 Legacy `depth`, `maxEntries` and `skipDirs` are ignored with a warning: there are no directory entries to enumerate. Extending `shellToolPattern` can expand command prevention, but remote MCP calls never trigger local cleanup.
+
+## Native curl initialization
+
+Non-interactive Bash in DSH can load a shared initialization script through `BASH_ENV`. With `nativeCurl.enabled: true`, the plugin sets it in the current DSH process and uses the bundled `src/native-curl.sh`. No changes to system PATH, the user registry or dsh-ops runtime caches are needed. Configure the existing plugin entry:
+
+```yaml
+- id: dsh-nul-guard
+  config:
+    nativeCurl:
+      enabled: true
+```
+
+Reload the plugin through the host, or restart DSH. Then run `type curl curl.exe` and `curl --version` in `ops_bash`: both names should be functions, and curl should report the Windows native version. Scripts launched with `script_path` are covered too. Already running shells are unaffected.
+
+The option affects the DSH process and its subsequent descendants, not just one session. It is disabled by default. Disposal restores environment values still owned by this plugin. An existing `BASH_ENV` must be a readable absolute file path and runs first. Startup expressions containing `$` or backticks are rejected with a warning rather than changing their meaning. Initialization failure leaves NUL protection active.
+
+Both functions forward arguments, stdout, stderr and exit codes. They do not rewrite download destinations or hide failures. `command curl`, `env curl`, explicit paths, PowerShell and programs spawning curl directly do not use these functions.
+
+The inspected dsh-ops 0.5.7 has no `curlPath` or arbitrary environment initialization option; `bashPath` selects the shell, not curl. Do not put `BASH_ENV` in project or home `.env` files loaded automatically by DSH: its product loader rejects startup variables there. Without this plugin, a DSH-specific launcher can inherit a trusted `BASH_ENV` script instead. Avoid broad Windows user environment changes solely for DSH.
 
 ## Verify and develop
 

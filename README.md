@@ -53,6 +53,16 @@ curl.exe -s https://example.com | Out-Null
 
 如果还要保留 `curl -w` 的状态码，不要把整个 stdout 丢弃；将正文写到普通临时文件，再读取状态码。普通文件输出、Bash `> /dev/null`、PowerShell `> $null` / `Out-Null` 会放行。命中规则会阻止执行，不会偷偷改写命令或运行替代命令。
 
+## 可选：Bash 使用 Windows 原生 curl
+
+如果 `curl` 命中了 Cygwin 或旧包装脚本，在受限模式下可能报 `couldn't create signal pipe, Win32 error 5`。从 0.4.0 起，可在本插件配置中启用 `nativeCurl.enabled: true`。
+
+插件通过 DSH **进程环境**中的 `BASH_ENV`，让后续非交互 Bash / niubash 的普通 `curl` 和 `curl.exe` 使用 `%SystemRoot%/System32/curl.exe`。`command` 和 `script_path` 入口均适用，参数、输出和退出码原样传递。默认关闭，不修改 Windows 用户/系统环境、PATH、Git 或 dsh-ops 缓存。
+
+已有 `BASH_ENV` 必须是可读的绝对文件路径，会先执行原脚本；含 `$` 或反引号的路径会拒绝初始化并告警。停用时恢复仍由本插件持有的环境值。影响同一 DSH 进程及其后续子进程，已有 shell 不会追溯更新。
+
+这是 Bash 函数机制；`command curl`、`env curl`、绝对路径、PowerShell 直接调用和程序自行启动 curl 不在覆盖范围。NUL 输出拦截继续生效。dsh-ops 0.5.7 没有 `curlPath` 配置，也不要把 `BASH_ENV` 放进 DSH 自动读取的 `.env`。详见[初始化说明](docs/usage.md#原生-curl-初始化)。
+
 ## 目录与清理规则
 
 - **工具范围**：默认识别 `bash`、`ops_bash` / `ops-bash`、`pwsh`、`ops_pwsh` / `ops-pwsh`、`powershell`、`shell`、`exec`。远程 MCP 调用不会触发本机清理。
@@ -72,6 +82,8 @@ id: dsh-nul-guard
 name: dsh-nul-guard
 config:
   disabledRules: []
+  nativeCurl:
+    enabled: false  # 可选：Bash 使用 Windows System32 curl
   sanitize:
     enabled: true
     delayMs: 30000

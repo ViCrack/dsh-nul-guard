@@ -22,6 +22,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   commandKeys: DEFAULT_COMMAND_KEYS,
   disabledRules: Object.freeze([]),
   customRules: Object.freeze([]),
+  nativeCurl: Object.freeze({ enabled: false }),
   sanitize: Object.freeze({
     enabled: true,
     maxDurationMs: 250,
@@ -56,7 +57,7 @@ function compileRules(rawCustomRules, warnings) {
 /**
  * Normalise user config into the runtime shape.
  * @param {any} raw
- * @returns {{ enabled: boolean, shellTool: RegExp, commandKeys: string[], rules: readonly import('./rules.js').Rule[], disabledRules: string[], sanitize: object, warnings: string[] }}
+ * @returns {{ enabled: boolean, shellTool: RegExp, commandKeys: string[], rules: readonly import('./rules.js').Rule[], disabledRules: string[], nativeCurl: { enabled: boolean }, sanitize: object, warnings: string[] }}
  */
 export function resolveConfig(raw = {}) {
   const warnings = []
@@ -111,5 +112,7 @@ export function resolveConfig(raw = {}) {
     log: rawSanitize.log !== false
   }
 
-  return { enabled, shellTool, commandKeys, rules, disabledRules, sanitize, warnings }
+  // Explicit opt-in: a truthy string must never enable process environment changes.
+  const nativeCurl = { enabled: source.nativeCurl?.enabled === true }
+  return { enabled, shellTool, commandKeys, rules, disabledRules, nativeCurl, sanitize, warnings }
 }

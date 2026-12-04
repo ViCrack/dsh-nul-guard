@@ -1,6 +1,6 @@
 {
   "name": "dsh-nul-guard",
-  "version": "0.3.4",
+  "version": "0.4.0",
   "description": "Windows NUL file guard for DeepSeek Harness. One cwd/nul lookup after workspace idle, no directory scans or polling. 拦截 nul 错误写法，AI 忙时不扫，工作区空闲后单次清理。",
   "type": "module",
   "main": "./index.js",
@@ -26,7 +26,7 @@
     "package.json"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check src/rules.js && node --check src/sanitize.js && node --check src/config.js && node --check src/workdirs.js && node --check src/scheduler.js && node --check src/integration.js",
+    "check": "node --check index.js && node --check src/rules.js && node --check src/sanitize.js && node --check src/config.js && node --check src/workdirs.js && node --check src/scheduler.js && node --check src/integration.js && node --check src/native-curl.js",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {
@@ -44,7 +44,7 @@
   "dsh": {
     "id": "dsh-nul-guard",
     "name": "DSH NUL Guard — Windows nul 文件防护",
-    "version": "0.3.4",
+    "version": "0.4.0",
     "bundle": {
       "patch": "./cordis.patch.yml"
     }

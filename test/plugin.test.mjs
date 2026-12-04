@@ -24,7 +24,7 @@ const enter = async () => ({ kind: 'enter', messages: [] })
 
 it('exports plugin identity, mounts Windows cleanup, and supports disabling each half', () => {
   assert.equal(name, 'dsh-nul-guard')
-  assert.equal(version, '0.3.4')
+  assert.equal(version, '0.4.0')
   const ctx = createCtx()
   apply(ctx, {}, { platform: 'win32' })
   for (const key of ['tools/pre-execute', 'tools/post-execute', 'agent/pre-step']) assert.equal(typeof ctx.handlers.get(key), 'function')
@@ -35,6 +35,42 @@ it('exports plugin identity, mounts Windows cleanup, and supports disabling each
   const rulesOnly = createCtx()
   apply(rulesOnly, { sanitize: { enabled: false } })
   assert.deepEqual([...rulesOnly.handlers.keys()], ['tools/pre-execute'])
+})
+
+it('enables native curl only on explicit opt-in and disposes its process environment lease', () => {
+  let installed = 0, disposed = 0
+  const nativeCurlInstaller = ({ platform }) => {
+    assert.equal(platform, 'win32')
+    installed++
+    return { curlPath: 'C:/Windows/System32/curl.exe', dispose() { disposed++ } }
+  }
+  for (const nativeCurl of [undefined, true, {}, { enabled: 'true' }, { enabled: false }]) {
+    const ctx = createCtx()
+    apply(ctx, { sanitize: { enabled: false }, nativeCurl }, { nativeCurlInstaller })
+    assert.equal(ctx.disposers.length, 0)
+  }
+  assert.equal(installed, 0)
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false }, nativeCurl: { enabled: true } }, { nativeCurlInstaller })
+  assert.equal(installed, 1)
+  assert.equal(ctx.disposers.length, 1)
+  assert.match(ctx.logs[0][1], /Bash 原生 curl/)
+  ctx.disposers[0]()
+  assert.equal(disposed, 1)
+  const off = createCtx()
+  apply(off, { enabled: false, nativeCurl: { enabled: true } }, { nativeCurlInstaller })
+  const linux = createCtx()
+  apply(linux, { nativeCurl: { enabled: true } }, { platform: 'linux', nativeCurlInstaller })
+  assert.equal(installed, 1)
+})
+
+it('keeps prevention active when optional native curl initialization fails', async () => {
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false }, nativeCurl: { enabled: true } }, {
+    nativeCurlInstaller() { throw new Error('missing system curl') }
+  })
+  assert.ok(ctx.logs.some(([level, message]) => level === 'warn' && message.includes('missing system curl')))
+  assert.equal((await ctx.handlers.get('tools/pre-execute')({ name: 'ops_bash', arguments: { command: 'rm -rf /' } }, allow)).kind, 'deny')
 })
 
 it('waits for lifecycle services without disabling prevention and remounts cleanup on recovery', async () => {
