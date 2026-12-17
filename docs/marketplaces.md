@@ -15,8 +15,11 @@ Publishing DSH NUL Guard to npm does not submit it to third-party directories. T
 - 条目不添加未经 schema 允许的 `npm` 字段。npm 包的 `repository` 已指向本仓库，目录可据此关联；本包提供 `dsh.bundle.patch`、实际实现、可直接运行的 JavaScript 和公开安装步骤。
 - 仓库已带 `dsh-plugin` topic。图标为 `assets/icon-180.png`；根目录的 `screenshots.json` 只列仓库内图片路径。实机截图已裁去本机路径、请求 URL 和旧版说明，未伪造功能演示。
 - 贡献指南要求仓库创建满一天。本仓库创建于 **2026-12-01 03:05:51 UTC**，因此最早在 **2026-12-02 03:05:51 UTC（Asia/Shanghai 11:05:51）**满足这个条件。达到时间门槛不等于通过审核。
+- 投稿记录（2026-12-17）：已向 [awesome-dsh-plugin/awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 提交 [PR #23838](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/23838)，仅新增 `data/plugins/ViCrack__dsh-nul-guard.yml` 一个文件。提交时 PR 状态为 OPEN，等待维护者审核；提交 PR 不等于已被收录。
 
 Submit one YAML file under `data/plugins/` and leave generated READMEs alone. The prepared entry uses the `security` category, bilingual descriptions and a GitHub-hosted PNG icon. Do not add an `npm` field to the entry; the package's `repository` supplies that mapping. The repository must be at least one day old, which is no earlier than **2026-12-02 03:05:51 UTC** for this project. Eligibility does not guarantee acceptance.
+
+Submission record (2026-12-17): [PR #23838](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/23838) was opened against `awesome-dsh-plugin/awesome-dsh-plugin`. It adds only `data/plugins/ViCrack__dsh-nul-guard.yml`. The PR was OPEN and awaiting review when submitted; a submission is not a listing.
 
 ## 共用 Awesome 目录的入口 / Consumers of the Awesome catalog
 
