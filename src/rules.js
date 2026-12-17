@@ -333,6 +333,13 @@ function powershellOutput({ name, args }) {
   return false
 }
 
+function assignsReadOnlyHome({ name, args }) {
+  if (name !== '' || args[0]?.leadingQuoted) return false
+  const first = args[0]?.value ?? ''
+  if (/^\$home\s*(?:[+\-*/%]?=)/i.test(first)) return true
+  return /^\$home$/i.test(first) && /^(?:=|\+=|-=|\*=|\/=|%=)$/.test(args[1]?.value ?? '')
+}
+
 function recursiveRm({ name, args }) {
   if (name !== 'rm') return false
   let recursive = false
@@ -435,10 +442,18 @@ export const PREDEFINED_RULES = Object.freeze([
     fix: '需要重建磁盘时请人工在磁盘管理中操作。'
   },
   {
+    id: 'powershell-readonly-home-assignment', title: '给 PowerShell 只读 $HOME 赋值', windowsOnly: true,
+    when: (text, context) => context?.shell === 'pwsh' && commandContext(text, context).commands.some(assignsReadOnlyHome),
+    reason: 'PowerShell 变量名不区分大小写，$home 与内置只读 $HOME 是同一个变量；赋值失败后，后续语句仍可能继续使用原有用户主目录。',
+    fix: '将临时目录变量改名为 $testHome 等普通变量后重试。'
+  },
+  {
     id: 'powershell-root-delete', title: 'PowerShell 递归强删根目录',
     when: (text, context) => commandContext(text, context).commands.some(({ name, args }) => name === 'remove-item'
       && args.some((word) => /^-(?:recurse|r)$/i.test(word.value))
-      && args.some((word) => (word.literal && isSystemTarget(word.value)) || /^\$env:(?:systemdrive|systemroot|windir)(?:[\\/]|$)/i.test(word.value))),
+      && args.some((word) => (word.literal && !word.value.startsWith('$') && isSystemTarget(word.value))
+        || (!word.literal && (/^\$home$/i.test(word.value)
+          || /^\$env:(?:systemdrive|systemroot|windir)(?:[\\/]|$)/i.test(word.value))))),
     reason: '`Remove-Item -Recurse -Force C:\\` 会清空整卷，且不经过回收站。',
     fix: '把路径限死到项目子目录，例如 `Remove-Item -Recurse .\\tmp`。'
   }

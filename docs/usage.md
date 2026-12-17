@@ -38,7 +38,7 @@ wget --output-document=nul URL
 
 Bash `> /dev/null`、PowerShell `> $null` / `Out-Null` 和普通文件输出会放行。`/dev/nul` 拼写错误会提示纠正。NUL 拦截采取保守策略：即使某个原生程序当前可以正确处理 `NUL`，也建议使用明确适合当前 shell 的方式。
 
-另有破坏性命令规则：`rm-recursive-root`、`win-delete-drive-root`、`format-volume`、`disk-layout-tool`、`dd-raw-device`、`raw-device-overwrite`、`powershell-disk-write`、`powershell-root-delete`。它们用于提示常见错误，不是完整 shell 解释器或系统沙箱。可以按 id 停用，或追加自定义正则规则。
+另有破坏性命令规则：`rm-recursive-root`、`win-delete-drive-root`、`format-volume`、`disk-layout-tool`、`dd-raw-device`、`raw-device-overwrite`、`powershell-disk-write`、`powershell-readonly-home-assignment`、`powershell-root-delete`。PowerShell 下会拦截给只读 `$HOME`（包括大小写变体 `$home`）直接赋值，以及 `Remove-Item -Recurse $HOME`；赋值错误发生时，整个命令调用都会被拒绝，后续语句不会运行。它们用于提示常见错误，不是完整 shell 解释器或系统沙箱。可以按 id 停用，或追加自定义正则规则。
 
 ## 按执行目录延迟清理
 

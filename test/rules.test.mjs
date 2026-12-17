@@ -175,6 +175,28 @@ describe('nul-output: wget body and log output are case-sensitive', () => {
   ]) it(`does not invent flag semantics: ${command}`, () => assert.equal(hitId(command), null))
 })
 
+describe('PowerShell read-only HOME assignment', () => {
+  for (const command of [
+    '$home = "C:\\workspace\\fakehome"',
+    '$HOME="C:\\workspace\\fakehome"',
+    '$home += "\\fakehome"',
+    '$home = "C:\\workspace\\fakehome"; Remove-Item $home -Recurse -Force'
+  ]) it(command, () => assert.equal(hitId(command, pwsh), 'powershell-readonly-home-assignment'))
+
+  for (const command of [
+    '$fakehome = "C:\\workspace\\fakehome"; Remove-Item $fakehome -Recurse -Force',
+    "$ErrorActionPreference = 'Stop'",
+    "Write-Output '$home = fake'",
+    '# $home = fake',
+    "Remove-Item '$HOME' -Recurse",
+    'Remove-Item $HOME'
+  ]) it(`allows unrelated or non-assignment use: ${command}`, () => assert.equal(hitId(command, pwsh), null))
+
+  it('does not apply PowerShell variable semantics to other shell tools', () => {
+    assert.equal(hitId('$home = "C:\\workspace\\fakehome"', bash), null)
+  })
+})
+
 describe('nul-output: PowerShell static filename parameters', () => {
   for (const command of [
     'Invoke-WebRequest https://example.com -OutFile NUL',
@@ -380,6 +402,9 @@ describe('disk-level commands', () => {
     assert.equal(hitId('Clear-Disk -Number 1 -RemoveData', pwsh), 'powershell-disk-write')
     assert.equal(hitId('Remove-Item -Recurse -Force C:\\', pwsh), 'powershell-root-delete')
     assert.equal(hitId('Remove-Item -Recurse -Force "C:\\"', pwsh), 'powershell-root-delete')
+    assert.equal(hitId('Remove-Item -Recurse -Force $HOME', pwsh), 'powershell-root-delete')
+    assert.equal(hitId('Remove-Item $home -Force -Recurse', pwsh), 'powershell-root-delete')
+    assert.equal(hitId('Remove-Item -Recurse $target', pwsh), null)
     assert.equal(hitId('Remove-Item -Recurse -Force $env:SystemDrive\\Windows', pwsh), 'powershell-root-delete')
     assert.equal(hitId('Remove-Item -Recurse .\\tmp', pwsh), null)
     assert.equal(hitId('Remove-Item notes.txt', pwsh), null)
@@ -399,7 +424,8 @@ describe('evaluateCommand API compatibility', () => {
     assert.equal(evaluateCommand('rm -rf /', win).id, PREDEFINED_RULES[1].id)
     assert.deepEqual(PREDEFINED_RULE_IDS, [
       'nul-output', 'rm-recursive-root', 'win-delete-drive-root', 'format-volume',
-      'disk-layout-tool', 'dd-raw-device', 'raw-device-overwrite', 'powershell-disk-write', 'powershell-root-delete'
+      'disk-layout-tool', 'dd-raw-device', 'raw-device-overwrite', 'powershell-disk-write',
+      'powershell-readonly-home-assignment', 'powershell-root-delete'
     ])
     assert.equal(hitId('rm -rf /; curl -o NUL', win), 'nul-output')
   })

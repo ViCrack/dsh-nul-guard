@@ -40,7 +40,7 @@ wget --output-document=nul URL
 
 Bash `> /dev/null`, PowerShell `> $null` / `Out-Null` and ordinary file outputs are allowed. The `/dev/nul` typo gets a correction hint. NUL prevention is deliberately conservative: even if a native program currently handles `NUL` correctly, the plugin recommends an explicit method suitable for the active shell.
 
-The plugin also includes common destructive-command checks: `rm-recursive-root`, `win-delete-drive-root`, `format-volume`, `disk-layout-tool`, `dd-raw-device`, `raw-device-overwrite`, `powershell-disk-write` and `powershell-root-delete`. These catch common mistakes; they are not a full shell interpreter or an OS sandbox. Disable individual rules by id or add custom regular expressions.
+The plugin also includes common destructive-command checks: `rm-recursive-root`, `win-delete-drive-root`, `format-volume`, `disk-layout-tool`, `dd-raw-device`, `raw-device-overwrite`, `powershell-disk-write`, `powershell-readonly-home-assignment` and `powershell-root-delete`. On PowerShell, it blocks direct assignment to the read-only `$HOME` variable (including case variants such as `$home`) and recursive `Remove-Item -Recurse $HOME`, preventing later statements in that invocation from running after an assignment error. These catch common mistakes; they are not a full shell interpreter or an OS sandbox. Disable individual rules by id or add custom regular expressions.
 
 ## Delayed cleanup in the right directory
 

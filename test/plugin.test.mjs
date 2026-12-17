@@ -103,6 +103,20 @@ it('denies destructive commands with an actionable reason and never calls downst
   assert.match(decision.reason, /建议：/)
 })
 
+it('denies PowerShell HOME assignment and recursive HOME deletion before dispatch', async () => {
+  const ctx = createCtx()
+  apply(ctx, { sanitize: { enabled: false } })
+  const pre = ctx.handlers.get('tools/pre-execute')
+  for (const name of ['pwsh', 'powershell']) {
+    const assigned = await pre({ name, arguments: { command: '$home = "C:\\workspace\\fakehome"; Remove-Item $home -Recurse -Force' } }, () => assert.fail('dispatched'))
+    assert.equal(assigned.kind, 'deny')
+    assert.match(assigned.reason, /powershell-readonly-home-assignment/)
+    const deleted = await pre({ name, arguments: { command: 'Remove-Item -Recurse -Force $HOME' } }, () => assert.fail('dispatched'))
+    assert.equal(deleted.kind, 'deny')
+    assert.match(deleted.reason, /powershell-root-delete/)
+  }
+})
+
 it('does nothing on non-Windows, including custom/destructive rules and filesystem services', () => {
   for (const platform of ['linux', 'darwin', 'freebsd']) {
     const ctx = createCtx({ get() { assert.fail('non-Windows must not resolve host services') } })
