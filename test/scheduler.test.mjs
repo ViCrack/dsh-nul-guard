@@ -146,12 +146,41 @@ it('retains another owner when the last shared-directory request closes or abort
   }
 })
 
-it('uses the authorized owner path when case-folded queue keys merge', async () => {
+it('keeps case-distinct authorized directories in separate queue entries', async () => {
+  for (const owners of [['first', 'second'], ['same', 'same']]) {
+    const f = fixture()
+    f.scheduler.schedule('C:/Project', { owner: owners[0], ...granted })
+    f.scheduler.schedule('C:/project', { owner: owners[1], ...granted })
+    assert.equal(f.scheduler.stats().pending, 2)
+    await f.advance(10)
+    await f.advance(0)
+    assert.deepEqual(f.calls.map(([dir]) => dir), ['C:/Project', 'C:/project'])
+    f.scheduler.dispose()
+  }
+})
+
+it('never transfers authorization between case-distinct directory requests', async () => {
   const f = fixture()
   f.scheduler.schedule('C:/Project', { owner: 'first', ...granted })
   f.scheduler.schedule('C:/project', { owner: 'second', allowed: () => false })
+  assert.equal(f.scheduler.stats().pending, 2)
   await f.advance(10)
-  assert.equal(f.calls[0][0], 'C:/Project')
+  await f.advance(0)
+  assert.deepEqual(f.calls.map(([dir]) => dir), ['C:/Project'])
+  f.scheduler.dispose()
+})
+
+it('still blocks case aliases and their descendants conservatively while commands run', async () => {
+  const f = fixture()
+  f.scheduler.schedule('C:/Project', granted)
+  const release = f.scheduler.hold('c:/project/child')
+  await f.advance(100)
+  assert.equal(f.calls.length, 0)
+  release()
+  await f.advance(9)
+  assert.equal(f.calls.length, 0)
+  await f.advance(1)
+  assert.equal(f.calls.length, 1)
   f.scheduler.dispose()
 })
 

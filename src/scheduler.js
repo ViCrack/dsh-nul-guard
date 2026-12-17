@@ -1,6 +1,7 @@
 import path from 'node:path'
 
-const keyOf = (dir) => path.win32.normalize(dir).replace(/\\+$/, '').toLowerCase()
+const keyOf = (dir) => path.win32.normalize(dir).replace(/\\+$/, '').replace(/^[a-z]:/i, (drive) => drive.toUpperCase())
+const overlapKey = (dir) => keyOf(dir).toLowerCase()
 
 /** One bounded asynchronous worker for every session using this plugin instance. */
 export function createCleanupScheduler(options, dependencies) {
@@ -21,7 +22,14 @@ export function createCleanupScheduler(options, dependencies) {
   const emit = (result) => { try { report(result) } catch { /* Logging never rejects the background worker. */ } }
 
   const contains = (root, dir) => dir === root || dir.startsWith(root + '\\')
-  const overlaps = (a, b) => contains(a, b) || contains(b, a)
+  // Queue keys preserve case so case-sensitive directories are not coalesced;
+  // overlap checks stay case-insensitive to avoid widening cleanup while a
+  // command holds a path on the default Windows filesystem.
+  const overlaps = (a, b) => {
+    const left = overlapKey(a)
+    const right = overlapKey(b)
+    return contains(left, right) || contains(right, left)
+  }
   const blocked = (item) => paused > 0 || [...held.keys()].some((entry) => overlaps(entry, item.key) || [...item.workspaces].some((scope) => overlaps(entry, scope)))
 
   function disarm() {

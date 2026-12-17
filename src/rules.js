@@ -113,7 +113,10 @@ function splitCommands(source, shell) {
         i += 1; continue
       }
     }
-    if ((c === '<' && next === '<') || (shell === 'pwsh' && c === '@' && (next === '"' || next === "'"))) return statements
+    if ((c === '<' && next === '<') || (shell === 'pwsh' && c === '@' && (next === '"' || next === "'"))) {
+      finish()
+      return statements
+    }
     if (shell === 'pwsh' && c === '<' && next === '#') {
       const end = source.indexOf('#>', i + 2)
       if (end === -1) return statements
@@ -205,45 +208,108 @@ function unsafeOutput(word) {
   return hasNulPath(word) || (word?.literal && /^\/dev\/nul(?:l)?\/?$/i.test(word.value))
 }
 
-const CURL_VALUES = new Set('output url header proxy-header data data-ascii data-binary data-raw data-urlencode form form-string request user user-agent referer proxy proxy-user cookie cookie-jar config connect-timeout max-time retry retry-delay retry-max-time retry-max-timeout resolve connect-to cert key cacert capath ciphers tls13-ciphers limit-rate range dump-header write-out output-dir upload-file request-target'.split(' '))
-const CURL_FLAGS = new Set('silent show-error location location-trusted insecure fail fail-with-body fail-early head include verbose globoff compressed remote-name remote-header-name remote-name-all create-dirs no-progress-meter progress-bar http1.0 http1.1 http2 http3 ipv4 ipv6 next version help'.split(' '))
+function unsafeWriteOut(word, shell) {
+  if (!word) return false
+  for (const match of word.value.matchAll(/%%|%output\{([^}]*)\}/g)) {
+    if (match[0] === '%%') continue
+    const destination = match[1].replace(/^>>/, '')
+    // Braces make a shell token non-literal in the lexer; still inspect a
+    // static destination, but do not guess through shell-specific expansion.
+    const dynamic = shell === 'cmd' ? /[%!]/.test(destination)
+      : shell === 'bash' || shell === 'pwsh' ? /[$`]/.test(destination)
+        : /[$`!%]/.test(destination)
+    if (!word.literal && dynamic) continue
+    if (unsafeOutput({ ...word, value: destination, literal: true })) return true
+  }
+  return false
+}
+
+const CURL_VALUES = new Set('output url header proxy-header data data-ascii data-binary data-raw data-urlencode form form-string request user user-agent referer proxy proxy-user cookie cookie-jar config connect-timeout max-time retry retry-delay retry-max-time retry-max-timeout resolve connect-to cert key cacert capath ciphers tls13-ciphers limit-rate range dump-header trace trace-ascii stderr libcurl write-out output-dir upload-file request-target'.split(' '))
+const CURL_FLAGS = new Set('silent show-error location location-trusted insecure fail fail-with-body fail-early head include verbose globoff compressed append list-only netrc proxytunnel remote-time parallel remote-name remote-header-name remote-name-all create-dirs no-progress-meter progress-bar http1.0 http1.1 http2 http3 tlsv1.0 tlsv1.1 tlsv1.2 ipv4 ipv6 next version help'.split(' '))
+const CURL_SHORT_FLAGS = 'sSILivfkqgN#OJj046VBGanpRZl123'
+const CURL_WRITE_OUT_SHORT = new RegExp(`^-[${CURL_SHORT_FLAGS}]*w`)
 const WGET_VALUES = new Set('output-document output-file append-output input-file header user-agent referer post-data post-file body-data body-file method user password http-user http-password proxy-user proxy-password timeout connect-timeout read-timeout dns-timeout tries wait directory-prefix cut-dirs accept reject domains exclude-domains limit-rate execute load-cookies save-cookies'.split(' '))
 const WGET_FLAGS = new Set('quiet verbose no-verbose debug recursive continue timestamping mirror page-requisites no-parent spider server-response save-headers content-disposition trust-server-names no-check-certificate no-clobber no-host-directories no-directories force-directories version help'.split(' '))
 
 /** Known option arities prevent a header/body value from becoming an option. */
-function downloaderOutput({ name, args }) {
+function downloaderOutput({ name, args }, shell = 'unknown') {
   if (name !== 'curl' && name !== 'wget') return false
   const curl = name === 'curl'
+  const wget = !curl
   const values = curl ? CURL_VALUES : WGET_VALUES
   const flags = curl ? CURL_FLAGS : WGET_FLAGS
   const shortValues = curl ? 'oHduUAebcKmxXDFTzrtYyCwEPQ' : 'OoailDtTwUPeIAXQn'
-  const shortFlags = curl ? 'sSILvfkqgN#OJj046V' : 'qvdrcNmpkKHSbVh'
-  const outputs = curl ? new Set(['output', 'o']) : new Set(['output-document', 'output-file', 'O', 'o'])
+  const shortFlags = curl ? CURL_SHORT_FLAGS : 'qvdrcNmpkKHSbVh'
+  const outputs = curl
+    ? new Set(['output', 'dump-header', 'cookie-jar', 'trace', 'trace-ascii', 'stderr', 'libcurl', 'o', 'D', 'c'])
+    : new Set(['output-document', 'output-file', 'append-output', 'save-cookies', 'O', 'o', 'a'])
+  let curlOutputDirs = []
+  let curlFileOutput = false
+  const wgetDirectoryPrefixes = []
+  let wgetSpider = false
+  let wgetStdout = false
+  const curlDirectoryIsUnsafe = () => curlFileOutput && curlOutputDirs.some(unsafeOutput)
+  const resetCurlTransfer = () => { curlOutputDirs = []; curlFileOutput = false }
+
   for (let i = 0; i < args.length; i += 1) {
     const word = args[i]
-    if (!word.literal || !word.value.startsWith('-')) continue
+    if (curl && (word.value === '--next' || word.value === '-:')) {
+      if (curlDirectoryIsUnsafe()) return true
+      resetCurlTransfer()
+      continue
+    }
+    const writeOutLong = curl && word.value.startsWith('--write-out=')
+    const writeOutShort = curl && CURL_WRITE_OUT_SHORT.test(word.value)
+    if ((!word.literal && !writeOutLong && !writeOutShort) || !word.value.startsWith('-')) continue
+    if (curl && word.value === '--write-out') {
+      const format = args[++i]
+      if (unsafeWriteOut(format, shell)) return true
+      continue
+    }
+    if (curl && word.value.startsWith('--write-out=')) {
+      if (unsafeWriteOut({ ...word, value: word.value.slice('--write-out='.length) }, shell)) return true
+      continue
+    }
     if (word.value === '--') break
     if (word.value.startsWith('--')) {
       const equal = word.value.indexOf('=')
       const option = word.value.slice(2, equal === -1 ? undefined : equal)
       if (equal !== -1) {
-        if (outputs.has(option) && unsafeOutput({ ...word, value: word.value.slice(equal + 1) })) return true
+        const target = { ...word, value: word.value.slice(equal + 1) }
+        if (curl && option === 'output-dir') curlOutputDirs.push(target)
+        else if (wget && option === 'directory-prefix') wgetDirectoryPrefixes.push(target)
+        else if (outputs.has(option) && unsafeOutput(target)) return true
+        if (curl && option === 'output') curlFileOutput = true
+        if (wget && option === 'output-document' && target.value === '-') wgetStdout = true
       } else if (values.has(option)) {
         const target = args[++i]
-        if (outputs.has(option) && unsafeOutput(target)) return true
+        if (curl && option === 'output-dir') curlOutputDirs.push(target)
+        else if (wget && option === 'directory-prefix') wgetDirectoryPrefixes.push(target)
+        else if (outputs.has(option) && unsafeOutput(target)) return true
+        if (curl && option === 'output') curlFileOutput = true
+        if (wget && option === 'output-document' && target?.value === '-') wgetStdout = true
       } else if (!flags.has(option)) break // Unknown option arity: stop guessing.
+      if (curl && (option === 'remote-name' || option === 'remote-name-all')) curlFileOutput = true
+      if (wget && option === 'spider') wgetSpider = true
       continue
     }
     for (let j = 1; j < word.value.length; j += 1) {
       const flag = word.value[j]
       if (shortValues.includes(flag)) {
         const target = j + 1 < word.value.length ? { ...word, value: word.value.slice(j + 1) } : args[++i]
-        if (outputs.has(flag) && unsafeOutput(target)) return true
+        if (curl && flag === 'w' && unsafeWriteOut(target, shell)) return true
+        if (curl && flag === 'o') curlFileOutput = true
+        if (wget && flag === 'P') wgetDirectoryPrefixes.push(target)
+        else if (outputs.has(flag) && unsafeOutput(target)) return true
+        if (wget && flag === 'O' && target?.value === '-') wgetStdout = true
         break
       }
+      if (curl && flag === 'O') curlFileOutput = true
       if (!shortFlags.includes(flag)) return false
     }
   }
+  if (curl && curlDirectoryIsUnsafe()) return true
+  if (wget && !wgetSpider && !wgetStdout && wgetDirectoryPrefixes.some(unsafeOutput)) return true
   return false
 }
 
@@ -315,7 +381,7 @@ export const PREDEFINED_RULES = Object.freeze([
     windowsOnly: true,
     when: (text, context) => {
       const { commands, shell } = commandContext(text, context)
-      return commands.some((command) => downloaderOutput(command) || powershellOutput(command)
+      return commands.some((command) => downloaderOutput(command, shell) || powershellOutput(command)
         || ((shell === 'bash' || shell === 'pwsh') && command.redirects.some(({ op, target }) => op.includes('>') && hasNulPath(target))))
     },
     reason: 'NUL（含扩展）不是普通文件名。下载器文件参数、PowerShell 文件输出与不同 Windows '

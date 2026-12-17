@@ -67,6 +67,71 @@ describe('nul-output: curl static output options', () => {
   ]) it(command, () => assert.equal(hitId(command), 'nul-output'))
 })
 
+describe('nul-output: additional curl file outputs', () => {
+  for (const option of ['-D', '--dump-header', '-c', '--cookie-jar', '--trace', '--trace-ascii', '--stderr', '--libcurl']) {
+    for (const target of ['NUL', './nul.txt', '/dev/null']) {
+      const command = `curl ${option} ${target} https://example.com`
+      it(command, () => assert.equal(hitId(command, bash), 'nul-output'))
+    }
+  }
+  for (const command of [
+    'curl -sDNUL https://example.com',
+    'curl -sc./nul.txt https://example.com',
+    'curl --dump-header=./NUL https://example.com',
+    'curl --cookie-jar=NUL https://example.com',
+    'curl --trace=NUL https://example.com',
+    'curl --trace-ascii=NUL https://example.com',
+    'curl --stderr=NUL https://example.com',
+    'curl --libcurl=NUL https://example.com',
+    'curl --output-dir NUL -O https://example.com/file',
+    'curl --output-dir=NUL -O https://example.com/file',
+    'curl --output-dir NUL --remote-name https://example.com/file',
+    'curl --output-dir NUL --remote-name-all https://example.com/file',
+    'curl -O --output-dir NUL https://example.com/file',
+    'curl --output-dir NUL --output safe.html https://example.com',
+    'curl --write-out="%output{NUL}" https://example.com',
+    'curl --write-out=%output{./NUL.txt} https://example.com',
+    'curl --write-out %output{>>NUL} https://example.com',
+    'curl -w%output{NUL} https://example.com',
+    'curl -w "%output{./nul}" https://example.com',
+    'curl -Bw%output{NUL} https://example.com',
+    'curl -Gw%output{NUL} https://example.com',
+    'curl -iw%output{NUL} https://example.com',
+    'curl -lw%output{NUL} https://example.com',
+    'curl -1w%output{NUL} https://example.com',
+    'curl -2w%output{NUL} https://example.com',
+    'curl -3w%output{NUL} https://example.com',
+    'curl -anpRZw%output{NUL} https://example.com',
+    'curl -anpRZ -o NUL https://example.com',
+    'curl --write-out=%output{NUL.%txt} https://example.com'
+  ]) it(command, () => assert.equal(hitId(command, bash), 'nul-output'))
+
+  for (const command of [
+    'curl --write-out="%%output{NUL}" https://example.com',
+    'curl --write-out="%{http_code}" https://example.com',
+    'curl --write-out $format https://example.com',
+    'curl --write-out=%output{$target} https://example.com',
+    'curl --output-dir NUL https://example.com',
+    'curl --output-dir NUL https://example.com/first --next -O https://example.com/second',
+    'curl --output-dir NUL https://example.com/first -: -O https://example.com/second'
+  ]) it(`does not treat escaped, ordinary, dynamic, or unused output paths as files: ${command}`, () => assert.equal(hitId(command, bash), null))
+
+  it('keeps percent-based cmd environment expansion dynamic', () => {
+    assert.equal(hitId('curl --write-out=%output{NUL.%TEMP%} https://example.com', cmd), null)
+  })
+
+  for (const command of [
+    'curl -D - -c - --trace % --stderr - https://example.com',
+    'curl -D headers.txt -c cookies.txt --trace trace.txt --trace-ascii ascii.txt --stderr stderr.txt --libcurl client.c https://example.com',
+    'curl --cookie NUL --config NUL --upload-file NUL https://example.com',
+    "curl -H '--trace' NUL https://example.com",
+    "curl --trace '--output' NUL https://example.com",
+    'curl --stderr $target https://example.com',
+    'curl --TRACE NUL https://example.com',
+    'curl -- --trace NUL'
+  ]) it(`preserves input data and safe destinations: ${command}`, () => assert.equal(hitId(command, bash), null))
+})
+
 describe('nul-output: wget body and log output are case-sensitive', () => {
   for (const command of [
     'wget -O NUL https://example.com',
@@ -80,6 +145,14 @@ describe('nul-output: wget body and log output are case-sensitive', () => {
     'wget -qo"./NUL" https://example.com',
     'wget --output-file ./nul https://example.com',
     'wget --output-file="./NUL.log" https://example.com',
+    'wget -a NUL https://example.com',
+    'wget -qa./NUL.log https://example.com',
+    'wget --append-output=./nul.txt https://example.com',
+    'wget --save-cookies NUL https://example.com',
+    'wget --save-cookies=./NUL https://example.com',
+    'wget -P NUL https://example.com/file',
+    'wget -PNUL https://example.com/file',
+    'wget --directory-prefix=NUL https://example.com/file',
     'wget -O /dev/null https://example.com',
     'wget -o /dev/null https://example.com',
     'wget.exe --output-document NUL https://example.com'
@@ -93,7 +166,12 @@ describe('nul-output: wget body and log output are case-sensitive', () => {
     'wget --output NUL https://example.com',
     'curl --output-document NUL https://example.com',
     'wget -O page.html -o download.log https://example.com',
-    'wget -O - https://example.com'
+    'wget -O - https://example.com',
+    'wget -P NUL -O - https://example.com',
+    'wget --directory-prefix=NUL --output-document=- https://example.com',
+    'wget -P NUL --spider https://example.com',
+    'wget --load-cookies NUL https://example.com',
+    'wget --save-cookies cookies.txt --append-output wget.log https://example.com'
   ]) it(`does not invent flag semantics: ${command}`, () => assert.equal(hitId(command), null))
 })
 
@@ -222,6 +300,20 @@ describe('lexer boundaries and conservative omissions', () => {
     "printf '%s' 'dd of=/dev/sda'",
     'echo Format-Volume -DriveLetter D'
   ]) it(command, () => assert.equal(hitId(command, bash), null))
+
+  for (const command of [
+    'curl -o NUL https://example.com <<EOF\npayload\nEOF',
+    'wget -O NUL https://example.com <<EOF\npayload\nEOF',
+    'curl -o NUL https://example.com <<< payload',
+    'echo text >NUL <<EOF\npayload\nEOF',
+    'rm -rf / <<EOF\npayload\nEOF'
+  ]) it(`checks the command before here-document data: ${command}`, () => assert.equal(hitId(command, bash), command.startsWith('rm -rf') ? 'rm-recursive-root' : 'nul-output'))
+
+  it('keeps PowerShell here-string contents opaque without losing preceding output parameters', () => {
+    assert.equal(hitId("Set-Content -Path NUL -Value @'\npayload\n'@", pwsh), 'nul-output')
+    assert.equal(hitId("Write-Output @'\ncurl -o NUL\n'@", pwsh), null)
+    assert.equal(hitId('cat <<< "curl -o NUL"', bash), null)
+  })
 
   it('handles shell line continuation without treating quoted semicolons as separators', () => {
     assert.equal(hitId('curl -s \\\n -o "./NUL" https://example.com', bash), 'nul-output')

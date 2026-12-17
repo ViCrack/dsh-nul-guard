@@ -10,6 +10,9 @@ import { NATIVE_CURL_INIT, installNativeCurl } from '../src/native-curl.js'
 const bash = process.env.NUL_GUARD_TEST_BASH || process.env.BASH
   || (process.platform === 'win32' ? undefined : '/bin/bash')
 const available = Boolean(bash && existsSync(bash))
+if ((process.env.CI === 'true' || process.env.GITHUB_ACTIONS === 'true') && !available) {
+  throw new Error('Bash is required in CI for native curl shell integration tests; set NUL_GUARD_TEST_BASH to an existing executable')
+}
 const portable = (path) => path.replaceAll('\\', '/')
 
 function fixture(t) {
